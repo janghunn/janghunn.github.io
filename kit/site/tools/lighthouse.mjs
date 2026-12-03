@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { chromePath, outputArgument, siteCommit, startStaticServer, stopServer } from './browser_check.mjs'
+import { chromePath, outputArgument, reserveOutputDirectory, siteCommit, startStaticServer, stopServer } from './browser_check.mjs'
 import { root } from '../vendor.mjs'
 
 const exec = promisify(execFile)
@@ -71,7 +71,7 @@ async function main() {
     const version = await run(lighthouse, ['--version'])
     if (version !== '13.7.0') throw new Error('Expected Lighthouse 13.7.0, got ' + version)
     const chromeVersion = await run(chrome, ['--version'])
-    if (out) await mkdir(out)
+    if (out) await reserveOutputDirectory(out)
     server = await startStaticServer(root)
     const origin = 'http://127.0.0.1:' + server.address().port
     const runs = {}

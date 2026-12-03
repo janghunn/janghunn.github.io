@@ -5,9 +5,13 @@
     return value === 'en' || value === 'ko';
   }
 
-  function requestedLanguage() {
+  function validTheme(value) {
+    return value === 'light' || value === 'dark';
+  }
+
+  function queryValue(name) {
     try {
-      return new URLSearchParams(location.search).get('lang');
+      return new URLSearchParams(location.search).get(name);
     } catch (error) {
       return null;
     }
@@ -24,13 +28,29 @@
   function save(key, value) {
     try {
       localStorage.setItem(key, value);
+      return true;
     } catch (error) {
-      // The language link and explicit query work with storage disabled.
+      return false;
     }
   }
 
   function move(language) {
     location.replace((language === 'ko' ? '/ko/' : '/') + location.search + location.hash);
+  }
+
+  function switchLanguage(event) {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
+        event.shiftKey || event.altKey) return;
+    var target = event.target;
+    var link = target && target.closest && target.closest('header a[data-pk="lang-link"]');
+    if (!link || link.hasAttribute('target')) return;
+    var language = link.getAttribute('hreflang');
+    // Keep the served link when saving fails, so English still has its explicit pin.
+    if (!validLanguage(language) || !save('ws-lang', language)) return;
+    var theme = queryValue('theme');
+    event.preventDefault();
+    location.assign((language === 'ko' ? '/ko/' : '/') +
+      (validTheme(theme) ? '?theme=' + theme : '') + location.hash);
   }
 
   function updateBrand(event) {
@@ -42,7 +62,7 @@
       var pins = [];
       var theme = params.get('theme');
       if (params.get('lang') === 'en') pins.push('lang=en');
-      if (theme === 'light' || theme === 'dark') pins.push('theme=' + theme);
+      if (validTheme(theme)) pins.push('theme=' + theme);
       link.href = pins.length ? '/?' + pins.join('&') : '/';
     } catch (error) {
       // Without query parsing, keep the served home link.
@@ -56,10 +76,10 @@
 
   if (saved('paper-kit-theme') === null) {
     var oldTheme = saved('ws-theme');
-    if (oldTheme === 'light' || oldTheme === 'dark') save('paper-kit-theme', oldTheme);
+    if (validTheme(oldTheme)) save('paper-kit-theme', oldTheme);
   }
 
-  var requested = requestedLanguage();
+  var requested = queryValue('lang');
   if (english && (requested === 'ko' || (!validLanguage(requested) && saved('ws-lang') === 'ko'))) {
     move('ko');
     return;
@@ -84,17 +104,57 @@
     document.addEventListener('contextmenu', updateBrand, true);
   }
 
-  document.addEventListener('DOMContentLoaded', function () {
-    var link = document.querySelector('[data-pk="lang-link"]');
-    if (!link) return;
-    link.addEventListener('click', function () {
-      var language = link.getAttribute('hreflang');
-      if (validLanguage(language)) save('ws-lang', language);
-    });
-  });
+  document.addEventListener('click', switchLanguage, true);
 
   window.addEventListener('storage', function (event) {
-    if (event.key === 'ws-lang' && !validLanguage(requestedLanguage()) &&
+    if (event.key === 'ws-lang' && !validLanguage(queryValue('lang')) &&
         event.newValue === (english ? 'ko' : 'en')) move(event.newValue);
   });
+
+  var root = document.documentElement;
+  var printMedia = matchMedia('print');
+  var printEventActive = false;
+  var printing = false;
+  var printTheme = new MutationObserver(forceLight);
+
+  function forceLight() {
+    if (printing && root.dataset.theme !== 'light') root.dataset.theme = 'light';
+  }
+
+  function startPrint() {
+    if (!printing) {
+      printing = true;
+      printTheme.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+    }
+    forceLight();
+  }
+
+  function endPrint() {
+    if (!printing) return;
+    printing = false;
+    printTheme.disconnect();
+    var requestedTheme = queryValue('theme');
+    var savedTheme = saved('paper-kit-theme');
+    var theme = validTheme(requestedTheme) ? requestedTheme : validTheme(savedTheme) ? savedTheme
+      : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    root.dataset.theme = theme;
+    var toggle = document.querySelector('[data-pk="theme-toggle"]');
+    if (toggle) toggle.setAttribute('aria-pressed', String(theme === 'dark'));
+  }
+
+  function updatePrint() {
+    if (printEventActive || printMedia.matches) startPrint();
+    else endPrint();
+  }
+
+  window.addEventListener('beforeprint', function () {
+    printEventActive = true;
+    updatePrint();
+  });
+  window.addEventListener('afterprint', function () {
+    printEventActive = false;
+    updatePrint();
+  });
+  printMedia.addEventListener('change', updatePrint);
+  updatePrint();
 })();

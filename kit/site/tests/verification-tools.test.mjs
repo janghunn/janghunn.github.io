@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdtemp, rm, symlink, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -56,18 +57,55 @@ test('screenshot sizes and registration arguments are validated', () => {
   assert.throws(() => outputArgument(['--shots', ''], '--shots', 'browser_check'), /Usage:/)
 })
 
-test('screenshot reservation creates absent parents and preserves an existing final directory', async t => {
+test('evidence reservation creates absent parents and preserves an existing final directory', async t => {
   const temp = await mkdtemp(join(tmpdir(), 'cv-shots-test-'))
   t.after(() => rm(temp, { recursive: true, force: true }))
   const folder = join(temp, '한글', 'screenshots', 'revision-2')
-  const attempts = await Promise.allSettled([browser.reserveShots(folder), browser.reserveShots(folder)])
+  const attempts = await Promise.allSettled([browser.reserveOutputDirectory(folder), browser.reserveOutputDirectory(folder)])
   assert.equal(attempts.filter(attempt => attempt.status === 'fulfilled').length, 1)
   assert.equal(attempts.find(attempt => attempt.status === 'rejected').reason.code, 'EEXIST')
   const marker = join(folder, 'existing.png')
   await writeFile(marker, 'existing')
-  await assert.rejects(browser.reserveShots(folder), { code: 'EEXIST' })
+  await assert.rejects(browser.reserveOutputDirectory(folder), { code: 'EEXIST' })
+  assert.equal(await readFile(marker, 'utf8'), 'existing')
+  await assert.rejects(browser.reserveOutputDirectory(join(marker, 'nested', 'next')), { code: 'ENOTDIR' })
   assert.equal(await readFile(marker, 'utf8'), 'existing')
 })
+
+const Node = { ELEMENT_NODE: 1, TEXT_NODE: 3 }
+const box = { left: 16, top: 12, right: 76, bottom: 56, width: 60, height: 44 }
+const textNode = textContent => ({ nodeType: Node.TEXT_NODE, textContent, rects: [box] })
+
+function element(tagName, childNodes, href) {
+  const anchor = tagName === 'A'
+  const node = {
+    nodeType: Node.ELEMENT_NODE, tagName, childNodes,
+    children: childNodes.filter(child => child.nodeType === Node.ELEMENT_NODE),
+    style: { display: anchor || tagName === 'SPAN' ? 'inline' : 'block', visibility: 'visible', opacity: '1' },
+    matches: selector => anchor && (selector === 'a[href]' || (selector === '[data-pk="lang-link"]' && href.startsWith('/?lang=en'))),
+    getAttribute: () => href, getClientRects: () => [box], getBoundingClientRect: () => box,
+    querySelectorAll: selector => node.children.flatMap(child =>
+      [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]),
+  }
+  for (const child of childNodes) child.parentElement = node
+  return node
+}
+
+function renderedDocument(records) {
+  return {
+    baseURI: 'https://example.test/ko/',
+    defaultView: { Node, innerWidth: 390, innerHeight: 900 },
+    querySelectorAll: selector => records[selector] ? [records[selector]] : [],
+    createRange() {
+      let text
+      return { selectNodeContents: node => { text = node }, getClientRects: () => text.rects }
+    },
+  }
+}
+
+function renderedProblems(expected, doc) {
+  return browser.renderedRecordProblems(expected, browser.readRenderedRecords(expected, doc, node => node.style))
+}
 
 test('rendered record comparison rejects a hidden link and text repeated in another publication', () => {
   const expected = [
@@ -75,47 +113,147 @@ test('rendered record comparison rejects a hidden link and text repeated in anot
     { selector: '#paper-two', segments: { Paper: 1, 'Shared detail': 1 }, links: [['/two', 'Paper']] },
   ]
   function pageRecord(href) {
-    const parent = { style: { display: 'block', visibility: 'visible', opacity: '1' } }
-    const link = { style: { ...parent.style }, parentElement: parent, innerText: 'Paper',
-      getAttribute: () => href, matches: () => false, getClientRects: () => [{ width: 60, height: 44 }] }
-    return { style: { ...parent.style }, innerText: 'Paper\nShared   detail', querySelectorAll: () => [link], link }
+    const link = element('A', [textNode('Paper')], href)
+    const detail = textNode('Shared   detail')
+    const record = element('LI', [element('P', [detail]), element('DIV', [link])])
+    return { link, detail, record }
   }
   const first = pageRecord('/one')
   const second = pageRecord('/two')
-  const doc = { querySelectorAll: selector => selector === '#paper-one' ? [first] : [second] }
-  const audit = () => browser.renderedRecordProblems(expected,
-    browser.readRenderedRecords(expected, doc, element => element.style))
+  const doc = renderedDocument({ '#paper-one': first.record, '#paper-two': second.record })
+  const audit = () => renderedProblems(expected, doc)
   assert.deepEqual(audit(), [])
+  // A duplicate title keeps the text count correct while the link itself is hidden.
+  const duplicateTitle = textNode('Paper')
+  duplicateTitle.parentElement = first.record
+  first.record.childNodes.unshift(duplicateTitle)
   first.link.parentElement.style.display = 'none'
-  first.innerText = 'Paper\nShared detail' // The title still uses the link label.
   assert.deepEqual(audit(), ['#paper-one: link /one [Paper] expected 1, rendered 0'])
   first.link.parentElement.style.display = 'block'
   first.link.style.visibility = 'hidden'
   assert.deepEqual(audit(), ['#paper-one: link /one [Paper] expected 1, rendered 0'])
   first.link.style.visibility = 'visible'
+  first.record.childNodes.shift()
   first.link.getClientRects = () => [{ width: 0, height: 44 }]
   assert.deepEqual(audit(), ['#paper-one: link /one [Paper] expected 1, rendered 0'])
-  first.link.getClientRects = () => [{ width: 60, height: 44 }]
-  first.innerText = 'Paper'
+  first.link.getClientRects = () => [box]
+  first.detail.rects = []
   assert.deepEqual(audit(), ['#paper-one: text "Shared detail" expected 1, rendered 0'])
-  first.innerText = 'Paper\nShared detail\nShared detail'
+  first.detail.rects = [box]
+  first.detail.textContent = 'Shared detail\nShared detail'
   assert.deepEqual(audit(), ['#paper-one: text "Shared detail" expected 1, rendered 2'])
 })
 
 test('rendered section records exclude entry text and the twin keeps its language flag', () => {
-  const style = { display: 'block', visibility: 'visible', opacity: '1' }
-  const heading = { style, tagName: 'H2', innerText: 'Software', querySelectorAll: () => [] }
-  const section = { style, children: [heading, { tagName: 'UL', innerText: 'Software' }] }
-  const twin = { style, getClientRects: () => [{ width: 60, height: 44 }], innerText: 'English',
-    matches: () => true, getAttribute: () => '/?lang=en&theme=dark' }
-  const header = { style, innerText: 'English', querySelectorAll: () => [twin] }
+  const heading = element('H2', [textNode('Software')])
+  const section = element('SECTION', [heading, element('UL', [textNode('Software')])])
+  const twin = element('A', [textNode('English')], '/?lang=en&theme=dark')
+  const header = element('HEADER', [twin])
   const expected = [
     { selector: '#software', excludeEntries: true, segments: { Software: 1 }, links: [] },
     { selector: 'header', segments: { English: 1 }, links: [['/?lang=en', 'English']] },
   ]
-  const doc = { baseURI: 'https://example.test/ko/', querySelectorAll: selector => [selector === 'header' ? header : section] }
-  const observed = browser.readRenderedRecords(expected, doc, element => element.style)
-  assert.deepEqual(browser.renderedRecordProblems(expected, observed), [])
+  assert.deepEqual(renderedProblems(expected, renderedDocument({ header, '#software': section })), [])
+})
+
+test('the skip link must receive focus, reveal a visible box in the viewport, and render its own label', () => {
+  const selector = 'a[href="#main"]'
+  const expected = [{ selector, segments: { 'Skip to content': 1 }, links: [['#main', 'Skip to content']] }]
+  const link = element('A', [textNode('Skip to content')], '#main')
+  const doc = renderedDocument({ [selector]: link })
+  const failure = [selector + ': missing or hidden record']
+  const audit = () => renderedProblems(expected, doc)
+  assert.deepEqual(audit(), failure)
+  doc.activeElement = link
+  assert.deepEqual(audit(), [])
+  link.style.display = 'none'
+  assert.deepEqual(audit(), failure)
+  link.style.display = 'inline'
+  link.getBoundingClientRect = () => ({ ...box, width: 1, height: 1 })
+  assert.deepEqual(audit(), failure)
+  link.getBoundingClientRect = () => ({ ...box, left: -1 })
+  assert.deepEqual(audit(), failure)
+  link.getBoundingClientRect = () => ({ ...box, width: 20, height: 20 })
+  link.style.opacity = '0.49'
+  assert.deepEqual(audit(), failure)
+  link.style.opacity = '0.5'
+  assert.deepEqual(audit(), [])
+})
+
+test('rendered text and link labels require text rects and at least half effective opacity', () => {
+  const words = textNode('detail')
+  const paragraph = element('P', [words])
+  const inner = element('DIV', [paragraph])
+  const outer = element('DIV', [inner])
+  const label = element('SPAN', [textNode('Paper')])
+  const link = element('A', [label], '/paper')
+  const record = element('SECTION', [outer, link])
+  const expected = [{ selector: '#record', segments: { detail: 1, Paper: 1 }, links: [['/paper', 'Paper']] }]
+  const doc = renderedDocument({ '#record': record })
+  const audit = () => renderedProblems(expected, doc)
+  const missingDetail = ['#record: text "detail" expected 1, rendered 0']
+  assert.deepEqual(audit(), [])
+  paragraph.style.opacity = '0'
+  assert.deepEqual(audit(), missingDetail)
+  paragraph.style.opacity = '1'
+  label.style.opacity = '0'
+  assert.deepEqual(audit(), [
+    '#record: text "Paper" expected 1, rendered 0',
+    '#record: link /paper [Paper] expected 1, rendered 0',
+  ])
+  label.style.opacity = '1'
+  inner.style.opacity = '0.6'
+  outer.style.opacity = '0.6'
+  assert.deepEqual(audit(), missingDetail)
+  outer.style.opacity = '1'
+  assert.deepEqual(audit(), [])
+  words.rects = [{ ...box, width: 0 }]
+  assert.deepEqual(audit(), missingDetail)
+})
+
+test('the content diff permits the role line in the masthead only', () => {
+  const [baseline, moved] = JSON.parse(execFileSync('python3', ['-B', '-c', `
+import json
+import re
+import sys
+sys.path.insert(0, 'kit/site/checks')
+from content_diff import CHECKS, ROOT, compare, reconcile
+published = (CHECKS / 'published-9b8d1a8.html.fixture').read_text(encoding='utf-8')
+expected = json.loads((CHECKS / 'content-diff-expected.json').read_text(encoding='utf-8'))
+expected = [entry for entry in expected if entry['lang'] == 'en']
+html = (ROOT / 'index.html').read_text(encoding='utf-8')
+headline = re.search(r'<p class="text-lg"[^>]*>Researcher[^<]+</p>', html).group()
+moved = re.sub(r'(<section id="about"[^>]*>)', lambda match: match[0] + headline, html.replace(headline, ''), count=1)
+
+def validate(generated):
+    differences, problems = compare(published, generated, 'en')
+    _, unexpected = reconcile(differences, expected)
+    return problems + unexpected
+
+print(json.dumps([validate(html), validate(moved)]))
+`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))
+  assert.deepEqual(baseline, [])
+  assert.equal(moved.length, 2)
+  assert.match(moved[0], /^en about\[0\] added: Researcher/)
+  assert.match(moved[1], /^en stale expected added at top\[0\]: Researcher/)
+})
+
+test('the segment export counts the skip link as a record with a link of its own', async t => {
+  const temp = await mkdtemp(join(tmpdir(), 'cv-segments-test-'))
+  t.after(() => rm(temp, { recursive: true, force: true }))
+  const file = join(temp, 'segments.json')
+  execFileSync('python3', ['-B', 'kit/site/checks/content_diff.py', '--segments', file], {
+    cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  const exported = JSON.parse(await readFile(file, 'utf8'))
+  for (const lang of ['en', 'ko']) {
+    const skip = exported[lang].find(record => record.selector === 'a[href="#main"]')
+    assert.equal(skip.links.length, 1)
+    const [href, label] = skip.links[0]
+    assert.equal(href, '#main')
+    assert.ok(label)
+    assert.deepEqual(skip.segments, { [label]: 1 })
+  }
 })
 
 test('both built pages link to the restored SVG and the server returns it', async () => {
@@ -178,13 +316,13 @@ test('both built pages remove trailing publication padding on screen', async () 
   }
 })
 
-test('both built pages cap mobile navigation to a scrollable row with 44 px targets', async () => {
+test('both built pages wrap the mobile navigation with compact spacing and 44 px targets', async () => {
   for (const page of pages) {
     const html = await readFile(join(root, page), 'utf8')
-    assert.match(html, /@media screen and \(width < 64rem\)\s*\{\s*#section-nav > ul\s*\{\s*flex-wrap: nowrap;\s*overflow-x: auto;/, page)
-    assert.match(html, /#section-nav > ul\s*\{[^}]*column-gap: 0;/, page)
-    assert.match(html, /#section-nav a\s*\{\s*padding-inline: var\(--spacing-3\);/, page)
-    assert.doesNotMatch(html, /#section-nav a\s*\{[^}]*min-width:/, page)
+    assert.match(html, /<ul class="flex flex-wrap gap-x-4">/, page)
+    assert.match(html, /#section-nav > ul\s*\{\s*gap: var\(--spacing-1\) var\(--spacing-2\);/, page)
+    assert.doesNotMatch(html, /#section-nav > ul\s*\{[^}]*overflow/, page)
+    assert.match(html, /#section-nav a\s*\{\s*min-width: var\(--size-target-web\);/, page)
   }
 })
 
@@ -195,12 +333,11 @@ test('both built pages set a shared semibold pill weight', async () => {
   }
 })
 
-test('both built pages give the toggle a color-independent state mark and a shared border', async () => {
+test('both built pages keep the kit’s pressed style with no dot marker', async () => {
   for (const page of pages) {
     const html = await readFile(join(root, page), 'utf8')
-    assert.match(html, /\[data-pk="theme-toggle"\]\s*\{[^}]*border: var\(--border-hairline\) solid var\(--color-border-strong\);/, page)
-    assert.match(html, /\[data-pk="theme-toggle"\]::before\s*\{[^}]*content: "";[^}]*solid currentColor;/, page)
-    assert.match(html, /\[data-pk="theme-toggle"\]\[aria-pressed="true"\]::before\s*\{\s*background: currentColor;/, page)
+    assert.match(html, /\.pk-pill\[aria-pressed=true\]\{[^}]*border-width:var\(--border-selected\)/, page)
+    assert.doesNotMatch(html, /\[data-pk="theme-toggle"\](?:\[aria-pressed="true"\])?::before/, page)
   }
 })
 

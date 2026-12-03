@@ -1,6 +1,6 @@
 {
   "studio": "web-style-studio",
-  "commit": "e27be5f2833f3b94b18469912b04e016fa763516",
+  "commit": "fdd3303629d0773b1ff5771f2f46141b5cf43b33",
   "files": {
     "assets/fonts/Geist-Variable.woff2": "3626eba547294501c8a4d662c7d9ea3b49734409a4c5a1ccf12fa86429b1687e",
     "assets/fonts/GeistMono-Variable.woff2": "5d93ee62680bbec1abc5405c2658311f9396f6f9a821ef8551ec463887e600d4",
@@ -27,13 +27,13 @@
     "paper-kit/src/components/ResultsChart.astro": "357ad2dccedf4c40ffbc967c7e7f69ce94c1b2ea0a2a1d088d686bbb0431073b",
     "paper-kit/src/components/Section.astro": "141e9b8b604ac5c35ae4b4c511498f208d196f33bd0c84eed1c3a9601b9c6cf5",
     "paper-kit/src/components/SiteFooter.astro": "1e3f0dfccffd1f9501862b999003259a3e8c79701879a4324fca0fdb9a7bff4b",
-    "paper-kit/src/components/SiteHeader.astro": "5ff90757295f8d9000cc8c87e25924531d42b611df84aa41b8771726dfb6b748",
+    "paper-kit/src/components/SiteHeader.astro": "054f6f64811a3324e96ff9c517fc55f40ebdb3f138528ac2b81edc34ffd3a30c",
     "paper-kit/src/components/SplatViewer.astro": "44ed5c5ccfd3868ab94731359117c0b5155e7bd28f110241d31ea81954f66d9f",
     "paper-kit/src/components/SyncedVideos.astro": "7adf4f9d59d58072e42b891e7585bb3b037264c34f25c423215ca0df30ac1c4c",
     "paper-kit/src/components/TldrBand.astro": "c2d93f0821d665bfa8e50da9969d4e579d258a3819d36b95c126bf3250a22122",
-    "paper-kit/src/components/cv/CvPage.astro": "80d3638908823408247acf895fd572c797ef462cc1abe776944c6246cd8d0519",
+    "paper-kit/src/components/cv/CvPage.astro": "4c5f963dc3c0f15689143a7b889ee94b4351ff142cdebf342f417b113a6c9481",
     "paper-kit/src/layouts/BaseLayout.astro": "9a01a4e4148baecc1d603c144d8e7048f9435f72fc1900519102935326ebc2ec",
-    "paper-kit/src/lib/content.ts": "a20c04fa48f9471b5ee3a5d870050994383532cf1cef9363171e40bb6cbd8ee6",
+    "paper-kit/src/lib/content.ts": "dae54f1fce0689bcb5985c2b1bd43e865ccaa798a2ba0bc1630982351d2cffe6",
     "paper-kit/src/scripts/splat-runtime.ts": "b025e466e15392bd9d8b20d955b1c4879786937ca303b4cc7214b138de23982d",
     "paper-kit/src/styles/global.css": "4d637dccfe405f3192bafaae339d24d218f890dc01e162bdecb04999771335b1",
     "paper-kit/tsconfig.json": "974b0a3b37e52f3649d9df63e72e374794e9e797c8ae61eca4812f844406f7ef"

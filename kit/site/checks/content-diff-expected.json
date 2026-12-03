@@ -25,6 +25,13 @@
   },
   {
     "lang": "en",
+    "kind": "added",
+    "text": "Researcher · Feed-forward 3DGS, real-time and free-viewpoint rendering",
+    "reason": "Role line requested by the user (T406, directive 20261204#1), built from the published ETRI role and About tags",
+    "at": "top[0]"
+  },
+  {
+    "lang": "en",
     "kind": "missing",
     "text": "Built with web-style-classic",
     "reason": "The footer uses paper-kit."
@@ -88,6 +95,13 @@
     "kind": "link-added",
     "href": "/?lang=en",
     "reason": "The paper-kit language control links to the other route."
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "연구원 · Feed-forward 3DGS, 실시간·자유 시점 렌더링",
+    "reason": "Role line requested by the user (T406, directive 20261204#1), built from the published ETRI role and About tags",
+    "at": "top[0]"
   },
   {
     "lang": "ko",

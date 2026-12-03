@@ -21,6 +21,7 @@ const pill = 'inline-block rounded-full bg-accent-subtle px-3 py-1 text-sm text-
   <div class="cv-column mx-auto space-y-10">
     <section id="top" class="space-y-4">
       <h1 class="text-3xl leading-tight font-semibold lg:text-4xl">{cv.person.name}</h1>
+      {cv.headline && <p class="text-lg">{cv.headline}</p>}
       <p class="text-lg text-text-muted">{cv.role ? cv.role + ' · ' + cv.affiliation : cv.affiliation}</p>
       {cv.location && <p class="text-text-muted">{cv.location}</p>}
       <div class="flex flex-wrap gap-2">

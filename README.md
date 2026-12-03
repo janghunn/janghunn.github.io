@@ -11,7 +11,7 @@ npm ci --prefix kit --include=dev
 node kit/site/build.mjs
 ```
 
-Edit the paired CV and UI files in `kit/paper-kit/content/`, then rebuild and include the changes to `index.html`, `ko/index.html`, `_astro/` and `fonts/` together. The build validates a temporary export before updating the published files and removes stale assets on each run.
+Edit the paired CV and UI files in `kit/paper-kit/content/`, then rebuild and include the changes to `index.html`, `ko/index.html`, `_astro/` and `fonts/` together. The optional localized CV `headline` appears below the name and above the affiliation. The build validates a temporary export before updating the published files and removes stale assets on each run.
 
 ## Checks
 
@@ -50,13 +50,15 @@ node kit/site/build.mjs
 
 ## Language and theme
 
-A visit to `/?lang=ko` or to `/` with a saved Korean preference takes the visitor to `/ko/`. The Korean route takes precedence over the saved preference on a direct visit. The English link includes `?lang=en` so it opens in English even in a new tab. Clicking the language link saves the choice in `ws-lang`. On the English route, a saved English choice removes the redundant query flag so the tab can follow later changes to that preference. An English brand click carries the active language and theme query flags to the homepage. Redirects preserve the query and fragment. With JavaScript disabled, each route displays its own language.
+A visit to `/?lang=ko` or to `/` with a saved Korean preference takes the visitor to `/ko/`. The Korean route takes precedence over the saved preference on a direct visit. A primary click on the language link saves the choice in `ws-lang` and opens the other route in the same tab, carrying the current theme query and fragment. New-tab opens follow the link's URL without saving a preference. The English link includes `?lang=en` so it opens in English even in a new tab. On the English route, a saved English choice removes the redundant query flag so the tab can follow later changes to that preference. An English brand click carries the active language and theme query flags to the homepage. Automatic language redirects preserve the query and fragment. With JavaScript disabled, each route displays its own language.
 
 The site migrates a saved light or dark choice from `ws-theme` when `paper-kit-theme` is unset. The template applies an explicit `?theme=` first and follows system theme changes when the visitor has no explicit or saved theme. Theme changes apply in the current tab.
 
+Printing uses the light palette and restores the current screen theme when printing ends. With JavaScript disabled, print uses the current page palette.
+
 ## Template differences
 
-- The header brand links to the home route for its language. The header has a text-labelled theme button, a language link, and a scrollable row of section links on small screens.
+- The header brand links to the home route for its language. The header has a text-labelled theme button, a language link, and wrapping section links on small screens.
 - The masthead separates the name and affiliation. Timeline entries place the title first and join the date and first detail line. The existing section IDs, `#main` skip target and `#section-nav` remain.
 - Each route carries its localized title and description in the HTML and uses the published favicon.
 - The footer keeps the copyright and shows the S-Core Dream notice in both languages. It links to the two local font licences. The web-style-classic attribution and Lato licence line have been removed.

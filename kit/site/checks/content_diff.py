@@ -261,22 +261,23 @@ def reconcile(differences, expected):
         if lang not in {'en', 'ko'} or kind not in {'missing', 'added', 'link-missing', 'link-added'}:
             raise ValueError(f'Invalid expected difference: {entry!r}')
         key = 'href' if kind.startswith('link-') else 'text'
-        if set(entry) != {'lang', 'kind', key, 'reason'} or not all(isinstance(value, str) and value.strip()
-                                                                   for value in entry.values()):
+        if entry.keys() - {'at'} != {'lang', 'kind', key, 'reason'} or not all(
+                isinstance(value, str) and value.strip() for value in entry.values()):
             raise ValueError(f'Invalid expected difference: {entry!r}')
-        lookup[lang, kind, entry[key]].append(entry['reason'])
+        lookup[lang, kind, entry[key], entry.get('at')].append(entry['reason'])
     explained, problems = [], []
     for lang, kind, value, at, label in differences:
         message = f'{lang} {at} {kind}: {value}'
         if label:
             message += f' [{label}]'
-        reasons = lookup[lang, kind, value]
+        reasons = lookup.get((lang, kind, value, at)) or lookup.get((lang, kind, value, None))
         if reasons:
             explained.append(f'{message} ({reasons.pop(0)})')
         else:
             problems.append(message)
-    for (lang, kind, value), reasons in lookup.items():
-        problems.extend(f'{lang} stale expected {kind}: {value} ({reason})' for reason in reasons)
+    for (lang, kind, value, at), reasons in lookup.items():
+        scope = f' at {at}' if at is not None else ''
+        problems.extend(f'{lang} stale expected {kind}{scope}: {value} ({reason})' for reason in reasons)
     return explained, problems
 
 
@@ -292,8 +293,9 @@ def write_segments(destination, generated):
         segments[lang] = []
         for name, entries in records.items():
             if name == 'skip':
-                continue  # The static check covers the focus-only skip link.
-            selector = name if name in {'header', 'footer'} else '#' + name
+                selector = 'a[href="#main"]'
+            else:
+                selector = name if name in {'header', 'footer'} else '#' + name
             for index, record in enumerate(entries):
                 segments[lang].append({
                     'selector': f'{selector} > ul > li:nth-of-type({index})' if index else selector,

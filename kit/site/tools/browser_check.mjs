@@ -23,7 +23,7 @@ const siteFormats = {
 }
 const languageLink = '[data-pk="lang-link"]'
 
-export async function reserveShots(directory) {
+export async function reserveOutputDirectory(directory) {
   await mkdir(path.dirname(directory), { recursive: true })
   await mkdir(directory)
 }
@@ -481,24 +481,62 @@ function requireState(condition, label, observed) {
 }
 
 export function readRenderedRecords(records, doc = document, styleOf = element => getComputedStyle(element)) {
+  const { Node, innerWidth, innerHeight } = doc.defaultView
+  const nonzero = rect => rect.width > 0 && rect.height > 0
+  const normalize = text => text.replace(/\s+/g, ' ').trim()
   function visible(element) {
     if (styleOf(element).visibility !== 'visible') return false
+    let opacity = 1
     for (let node = element; node; node = node.parentElement) {
       const style = styleOf(node)
-      if (style.display === 'none' || style.opacity === '0') return false
+      if (style.display === 'none') return false
+      opacity *= Number(style.opacity)
     }
-    return true
+    return opacity >= 0.5
   }
+
+  function renderedText(element) {
+    if (styleOf(element).display === 'none') return ''
+    const parentVisible = visible(element)
+    let text = ''
+    for (const node of element.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE && parentVisible) {
+        if (!normalize(node.textContent)) {
+          text += node.textContent
+          continue
+        }
+        const range = doc.createRange()
+        range.selectNodeContents(node)
+        if ([...range.getClientRects()].some(nonzero)) text += node.textContent
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        if (node.tagName === 'BR') {
+          text += ' '
+          continue
+        }
+        const child = renderedText(node)
+        const display = styleOf(node).display
+        text += child && display !== 'contents' && !display.startsWith('inline') ? ' ' + child + ' ' : child
+      }
+    }
+    return text
+  }
+
   return records.map(({ selector, excludeEntries }) => {
     const matches = doc.querySelectorAll(selector)
-    if (matches.length !== 1 || !visible(matches[0])) return null
+    if (matches.length !== 1) return null
     const element = matches[0]
+    if (selector === 'a[href="#main"]') {
+      const box = element.getBoundingClientRect()
+      if (doc.activeElement !== element || !visible(element) || box.width < 20 || box.height < 20 ||
+          box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight) return null
+    }
     const parts = excludeEntries ? [...element.children].filter(child => child.tagName !== 'UL') : [element]
-    const rendered = parts.filter(visible)
-    const text = rendered.map(part => part.innerText).join(' ')
-    const links = rendered.flatMap(part => [...part.querySelectorAll('a[href]')]).filter(link =>
-      visible(link) && [...link.getClientRects()].some(rect => rect.width > 0 && rect.height > 0))
-    return { text, links: links.map(link => {
+    const text = parts.map(renderedText).join(' ')
+    const links = parts.flatMap(part => part.matches('a[href]') ? [part] : [...part.querySelectorAll('a[href]')])
+    return { text, links: links.flatMap(link => {
+      if (![...link.getClientRects()].some(nonzero)) return []
+      const label = normalize(renderedText(link))
+      if (!label) return []
       let href = link.getAttribute('href')
       if (link.matches('[data-pk="lang-link"]')) {
         // SiteHeader adds a valid theme query to the served href in the browser matrix.
@@ -507,7 +545,7 @@ export function readRenderedRecords(records, doc = document, styleOf = element =
         if (theme === 'light' || theme === 'dark') url.searchParams.delete('theme')
         href = url.pathname + url.search + url.hash
       }
-      return [href, link.innerText.replace(/\s+/g, ' ').trim()]
+      return [[href, label]]
     }) }
   })
 }
@@ -566,8 +604,15 @@ async function matrixPage(page, url, lang, theme, width, file, records) {
   })
   requireState(state.lang === lang && state.theme === theme, 'Language/theme', state)
   requireState(state.innerWidth === width && state.scrollWidth <= state.innerWidth, 'Viewport/overflow', state)
+  for (const type of ['keyDown', 'keyUp']) {
+    await page.send('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 })
+  }
   const problems = renderedRecordProblems(records, await page.evaluate(readRenderedRecords, records))
   requireState(problems.length === 0, 'Rendered CV records', problems)
+  await page.evaluate(() => {
+    document.activeElement.blur()
+    window.scrollTo(0, 0)
+  })
   const iconStatus = await page.evaluate(async () => {
     const icon = document.querySelector('link[rel="icon"]')
     if (icon?.getAttribute('href') !== '/favicon.svg') return 0
@@ -578,27 +623,42 @@ async function matrixPage(page, url, lang, theme, width, file, records) {
     const publication = getComputedStyle(document.querySelector('#publications li:last-child'))
     const software = getComputedStyle(document.querySelector('#software .pk-prose'))
     const timeline = getComputedStyle(document.querySelector('#experience li > p'))
-    const nav = document.querySelector('#section-nav > ul')
-    const navStyle = getComputedStyle(nav)
+    const nav = document.querySelector('#section-nav')
+    const navStyle = getComputedStyle(nav.querySelector('ul'))
+    const viewport = { left: 0, top: 0, right: innerWidth, bottom: innerHeight }
     const links = [...nav.querySelectorAll('a')].map(link => {
-      const { top, width, height } = link.getBoundingClientRect()
-      return { top, width, height }
+      const { width, height } = link.getBoundingClientRect()
+      const bounds = [{ rect: viewport, x: true, y: true }]
+      for (let node = link; node; node = node.parentElement) {
+        const style = getComputedStyle(node)
+        const x = style.overflowX !== 'visible'
+        const y = style.overflowY !== 'visible'
+        if (x || y) bounds.push({ rect: node.getBoundingClientRect(), x, y })
+        if (node === nav) break
+      }
+      const walker = document.createTreeWalker(link, NodeFilter.SHOW_TEXT)
+      const rects = []
+      for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+        const range = document.createRange()
+        range.selectNodeContents(text)
+        rects.push(...[...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0))
+      }
+      const visibleLabel = rects.length > 0 && rects.every(rect => bounds.every(({ rect: box, x, y }) =>
+        (!x || (rect.left >= box.left && rect.right <= box.right)) &&
+        (!y || (rect.top >= box.top && rect.bottom <= box.bottom))))
+      return { label: link.textContent, width, height, visibleLabel }
     })
     const matchingText = ['fontSize', 'color', 'lineHeight'].every(property => software[property] === timeline[property])
     const button = document.querySelector('[data-pk="theme-toggle"]')
-    const indicator = getComputedStyle(button, '::before')
     return { padding: publication.paddingBottom, matchingText, wrap: navStyle.flexWrap, overflow: navStyle.overflowX,
-      gap: navStyle.columnGap, links, pillWeight: getComputedStyle(button).fontWeight,
-      pressed: button.getAttribute('aria-pressed'), filled: indicator.backgroundColor !== 'rgba(0, 0, 0, 0)' }
+      links, pillWeight: getComputedStyle(button).fontWeight, pressed: button.getAttribute('aria-pressed') }
   })
   requireState(layout.padding === '0px' && layout.matchingText, 'Publication spacing and software typography', layout)
-  requireState(layout.pillWeight === '600' && layout.pressed === String(theme === 'dark') &&
-    layout.filled === (theme === 'dark'), 'Theme indicator and pill weight', layout)
+  requireState(layout.pillWeight === '600' && layout.pressed === String(theme === 'dark'), 'Theme state and pill weight', layout)
   if (width === 390) {
-    const oneRow = layout.links.length > 0 && layout.links.every(({ top, width, height }) =>
-      top === layout.links[0].top && width >= 44 && height >= 44)
-    requireState(layout.wrap === 'nowrap' && layout.overflow === 'auto' && layout.gap === '0px' && oneRow,
-      'Narrow navigation row and link targets', layout)
+    requireState(layout.wrap === 'wrap' && layout.overflow === 'visible' && layout.links.length > 0 &&
+      layout.links.every(({ width, height, visibleLabel }) => width >= 44 && height >= 44 && visibleLabel),
+    'Narrow navigation labels and link targets', layout)
   }
   const contrast = auditContrast(await page.evaluate(visibleText))
   requireState(contrast.pass, 'Text contrast', contrast.failures.length ? contrast.failures : 'No visible text')
@@ -711,6 +771,19 @@ async function runChecks(cdp, origin, shots, version, records) {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     requireState(await theme(page) === 'light' && await pressed() === 'false', 'System change overrode the theme query')
   })
+  await test('Dark screen theme uses the light print background', async open => {
+    const page = await open(390)
+    const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor)
+    await page.navigate(origin + '/?theme=light')
+    const light = await background()
+    await page.navigate(origin + '/?theme=dark')
+    const dark = await background()
+    requireState(light !== dark, 'Screen background palettes', { light, dark })
+    await page.send('Emulation.setEmulatedMedia', { media: 'print' })
+    await waitFor(async () => await background() === light, 'light print background', cdp.signal)
+    await page.send('Emulation.setEmulatedMedia', { media: 'screen' })
+    await waitFor(async () => await background() === dark, 'restored dark screen background', cdp.signal)
+  })
   await test('Saved Korean syncs across tabs', async open => {
     const first = await open(390)
     await first.navigate(origin + '/')
@@ -759,7 +832,7 @@ async function main() {
   let server
   try {
     const records = await loadExpectedSegments(abort.signal)
-    if (shots) await reserveShots(shots)
+    if (shots) await reserveOutputDirectory(shots)
     server = await startStaticServer(root)
     const origin = 'http://127.0.0.1:' + server.address().port
     const checks = await withChrome(chrome, abort.signal, (cdp, version) => runChecks(cdp, origin, shots, version, records))

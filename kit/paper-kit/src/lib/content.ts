@@ -155,7 +155,7 @@ export const cvSectionIds = ['about', 'news', 'publications', 'software', 'educa
 const titleLang = z.enum(['en', 'ko']).optional()
 
 const cv = z.strictObject({
-  person, role: text.optional(), affiliation: text, bio: text, links: z.array(cvLink).min(1),
+  person, headline: text.optional(), role: text.optional(), affiliation: text, bio: text, links: z.array(cvLink).min(1),
   location: text.optional(), description: text.optional(), publicationsNote: text.optional(),
   about: z.strictObject({ label: text, tags: z.array(text).min(1).max(12) }).optional(),
   news: z.array(entry).min(1).optional(),
@@ -190,7 +190,7 @@ const localized = new Set([
   'baseline', 'play', 'pause', 'scrub', 'failed', 'reduced', 'metrics', 'methods', 'higher',
   'lower', 'table', 'showTable', 'copied', 'description', 'load', 'loading', 'loaded', 'fallback', 'retry',
   'reset', 'canvas', 'instructions', 'title', 'venue', 'affiliation', 'name', 'caption',
-  'unit', 'alt', 'detail', 'role', 'bio', 'location', 'publicationsNote', 'tag', 'copyright',
+  'unit', 'alt', 'detail', 'headline', 'role', 'bio', 'location', 'publicationsNote', 'tag', 'copyright',
   'about', 'software',
 ])
 

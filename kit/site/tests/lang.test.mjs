@@ -5,9 +5,13 @@ import vm from 'node:vm'
 
 const source = readFileSync(new URL('../../paper-kit/src/site/lang.js', import.meta.url), 'utf8')
 
-function visit(url, saved = {}, { blocked = false, hreflang, missingLink = false, missingBrand = false, blockedHistory = false, query = URLSearchParams } = {}) {
+function visit(url, saved = {}, {
+  blocked = false, blockedWrites = false, hreflang, missingBrand = false, blockedHistory = false,
+  query = URLSearchParams, printing = false, missingToggle = false,
+} = {}) {
   const redirects = []
-  const location = { replace: to => redirects.push(to) }
+  const navigations = []
+  const location = { replace: to => redirects.push(to), assign: to => navigations.push(to) }
   function setLocation(to) {
     const { pathname, search, hash, href } = new URL(to, 'https://example.test')
     Object.assign(location, { pathname, search, hash, href })
@@ -17,13 +21,23 @@ function visit(url, saved = {}, { blocked = false, hreflang, missingLink = false
   const events = new Map()
   const captured = new Map()
   const historyWrites = []
+  const storageWrites = []
   const attrs = new Map(Object.entries({ hreflang, 'data-twin': location.pathname.startsWith('/ko/') ? '/?lang=en' : '/ko/' }))
   const link = {
     getAttribute: name => attrs.get(name),
+    hasAttribute: name => attrs.has(name),
     setAttribute: (name, value) => attrs.set(name, value),
-    addEventListener: (name, listener) => events.set(name, listener),
+    closest: selector => selector === 'a' || selector === 'header a[data-pk="lang-link"]' ? link : null,
   }
-  const brand = { href: '/', closest: () => brand }
+  const brand = { href: '/', closest: selector => selector === 'a' ? brand : null }
+  const root = { dataset: { theme: 'dark' } }
+  const toggle = { pressed: 'true', setAttribute: (name, value) => {
+    assert.equal(name, 'aria-pressed')
+    toggle.pressed = value
+  } }
+  const printMedia = Object.assign(new EventTarget(), { matches: printing })
+  const systemTheme = { matches: false }
+  let notify
   // SiteHeader always derives its href from data-twin and the current theme and hash.
   function rewriteLink(current) {
     const at = new URL(current, 'https://example.test')
@@ -49,21 +63,55 @@ function visit(url, saved = {}, { blocked = false, hreflang, missingLink = false
     },
     localStorage: {
       getItem(key) { deny(); return Object.hasOwn(writes, key) ? writes[key] : null },
-      setItem(key, value) { deny(); writes[key] = value },
+      setItem(key, value) {
+        deny()
+        if (blockedWrites) throw new Error('storage write denied')
+        storageWrites.push([key, value])
+        writes[key] = value
+      },
     },
     document: {
-      addEventListener: (name, listener, capture) => (capture ? captured : events).set(name, listener),
+      documentElement: root,
+      addEventListener(name, listener, capture) {
+        assert.equal(capture, true)
+        captured.set(name, [...(captured.get(name) ?? []), listener])
+      },
       querySelector: selector => {
-        if (selector === 'header a' || selector === 'header a[href="/"]') return missingBrand ? null : brand
-        assert.equal(selector, '[data-pk="lang-link"]')
-        return missingLink ? null : link
+        if (selector === 'header a') return missingBrand ? null : brand
+        assert.equal(selector, '[data-pk="theme-toggle"]')
+        return missingToggle ? null : toggle
       },
     },
     window: { addEventListener: (name, listener) => events.set(name, listener) },
+    matchMedia: media => media === 'print' ? printMedia : systemTheme,
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback }
+      observe(target, options) {
+        assert.equal(target, root)
+        assert.equal(options.attributes, true)
+        assert.deepEqual([...options.attributeFilter], ['data-theme'])
+        notify = this.callback
+      }
+      disconnect() { notify = undefined }
+    },
   })
-  return { writes, redirects, historyWrites, location, setLocation, events, brand, link, rewriteLink,
-    fire(name, event = { target: link }) { captured.get(name)?.(event); events.get(name)?.(event) },
-    capture: (name, target = brand) => captured.get(name)?.({ target }),
+  function dispatch(name, event) {
+    for (const listener of captured.get(name) ?? []) listener(event)
+    events.get(name)?.(event)
+  }
+  return { writes, storageWrites, redirects, navigations, historyWrites, setLocation, brand, link, rewriteLink,
+    root, toggle, systemTheme, flushMutations: () => notify?.(), fire: dispatch,
+    capture: (name, target = brand) => dispatch(name, { target }),
+    click(overrides, name = 'click') {
+      const event = { target: link, button: 0, defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true }, ...overrides }
+      dispatch(name, event)
+      return event.defaultPrevented
+    },
+    printMedia(matches) {
+      printMedia.matches = matches
+      printMedia.dispatchEvent(Object.assign(new Event('change'), { matches }))
+    },
   }
 }
 
@@ -98,18 +146,60 @@ test('Korean aliases stay Korean except for explicit English, without redirect l
   assert.deepEqual(visit(visit('/', { 'ws-lang': 'ko' }).redirects[0], { 'ws-lang': 'ko' }).redirects, [])
 })
 
-test('language link saves its hreflang after DOMContentLoaded', () => {
-  for (const [url, hreflang] of [['/', 'ko'], ['/ko/', 'en'], ['/', 'other']]) {
+test('primary capture clicks save and navigate before DOMContentLoaded, keeping only a valid theme and the hash', () => {
+  for (const [url, hreflang, expected] of [
+    ['/ko/index.html?theme=dark&lang=ko&x=1#한글', 'en', '/?theme=dark#%ED%95%9C%EA%B8%80'],
+    ['/?theme=light&lang=en#about', 'ko', '/ko/?theme=light#about'],
+    ['/?theme=%FF#top', 'ko', '/ko/#top'],
+    ['/?theme=#top', 'ko', '/ko/#top'],
+  ]) {
     const page = visit(url, {}, { hreflang })
-    assert.equal(page.events.has('click'), false)
-    page.fire('DOMContentLoaded')
-    page.fire('click')
-    assert.equal(page.writes['ws-lang'], hreflang === 'other' ? undefined : hreflang)
+    assert.equal(page.click({ target: { closest: page.link.closest } }), true)
+    assert.deepEqual(page.storageWrites, [['ws-lang', hreflang]])
+    assert.deepEqual(page.navigations, [expected])
     assert.deepEqual(page.redirects, [])
   }
-  const missing = visit('/', {}, { missingLink: true })
-  missing.fire('DOMContentLoaded')
-  assert.equal(missing.events.has('click'), false)
+})
+
+test('a second tab’s Korean choice wins when an earlier English navigation arrives', () => {
+  const first = visit('/ko/?theme=dark#education', { 'ws-lang': 'ko' }, { hreflang: 'en' })
+  assert.equal(first.click(), true)
+  const [arrival] = first.navigations
+  assert.deepEqual(visit(arrival, first.writes).redirects, [])
+  const second = visit('/', first.writes, { hreflang: 'ko' })
+  assert.equal(second.click(), true)
+  assert.deepEqual(visit(arrival, second.writes).redirects, ['/ko/?theme=dark#education'])
+})
+
+test('modified, middle, targeted and context-menu activations leave the served English href and storage alone', () => {
+  const page = visit('/ko/?theme=dark#about', { 'ws-lang': 'ko' }, { hreflang: 'en' })
+  const href = page.link.href
+  for (const modifier of ['ctrlKey', 'metaKey', 'shiftKey', 'altKey']) {
+    assert.equal(page.click({ [modifier]: true }), false, modifier)
+  }
+  assert.equal(page.click({ button: 1 }), false)
+  assert.equal(page.click({ button: 1 }, 'auxclick'), false)
+  assert.equal(page.click({ button: 2 }, 'contextmenu'), false)
+  page.link.setAttribute('target', '_blank')
+  assert.equal(page.click(), false)
+  assert.deepEqual(page.navigations, [])
+  assert.deepEqual(page.storageWrites, [])
+  assert.equal(page.link.href, href)
+  assert.deepEqual(visit(href, page.writes).redirects, [])
+})
+
+test('missing and malformed language controls and canceled clicks leave navigation alone', () => {
+  for (const hreflang of [undefined, '', 'other', 'EN']) {
+    const page = visit('/', {}, { hreflang })
+    assert.equal(page.click(), false)
+    assert.deepEqual(page.navigations, [])
+    assert.deepEqual(page.storageWrites, [])
+  }
+  const page = visit('/', {}, { hreflang: 'ko' })
+  assert.equal(page.click({ target: null }), false)
+  page.click({ defaultPrevented: true })
+  assert.deepEqual(page.navigations, [])
+  assert.deepEqual(page.storageWrites, [])
 })
 
 test('brand activation uses live pins in capture before DOMContentLoaded', () => {
@@ -169,7 +259,6 @@ test('the English twin stays explicit for new tabs and after each header rewrite
   const saved = { 'ws-lang': 'ko' }
   for (const path of ['/ko/', '/ko/index.html']) {
     const page = visit(path + '?theme=dark#about', saved, { hreflang: 'en' })
-    page.fire('DOMContentLoaded')
     let twin = new URL(page.link.href, 'https://example.test')
     assert.equal(twin.searchParams.get('lang'), 'en')
     assert.equal(twin.searchParams.get('theme'), 'dark')
@@ -180,13 +269,12 @@ test('the English twin stays explicit for new tabs and after each header rewrite
     assert.equal(page.link.href, '/?lang=en&theme=dark#software')
     page.rewriteLink(path + '#software')
     assert.equal(page.link.href, '/?lang=en#software')
-    page.fire('click')
+    assert.equal(page.click(), true)
     page.rewriteLink(path + '#software')
     assert.equal(page.link.href, '/?lang=en#software')
     assert.equal(page.writes['ws-lang'], 'en')
   }
   const english = visit('/?lang=en&theme=dark#about', {}, { hreflang: 'ko' })
-  english.fire('DOMContentLoaded')
   assert.equal(english.link.href, '/ko/?theme=dark#about')
 })
 
@@ -223,12 +311,73 @@ test('blocked storage and unavailable query parsing leave language navigation us
   const preferences = { 'ws-lang': 'ko', 'ws-theme': 'dark' }
   assert.deepEqual(visit('/?lang=ko', preferences, { blocked: true }).redirects, ['/ko/?lang=ko'])
   const page = visit('/', preferences, { blocked: true, hreflang: 'ko' })
-  page.fire('DOMContentLoaded')
-  page.fire('click')
+  assert.equal(page.click(), false)
   assert.deepEqual(page.redirects, [])
+  assert.deepEqual(page.navigations, [])
   assert.deepEqual(page.writes, preferences)
+  const readOnly = visit('/ko/', preferences, { blockedWrites: true, hreflang: 'en' })
+  assert.equal(readOnly.click(), false)
+  assert.deepEqual(readOnly.navigations, [])
+  assert.deepEqual(visit(readOnly.link.href, preferences).redirects, [])
   const fallback = visit('/?lang=invalid', preferences, { query: null })
   assert.deepEqual(fallback.redirects, ['/ko/?lang=invalid'])
+})
+
+test('print forces light across repeated events and theme writes, then restores the current query theme without saving', () => {
+  const page = visit('/?theme=dark', { 'paper-kit-theme': 'light' })
+  for (let attempt = 0; attempt < 2; attempt++) {
+    page.fire('beforeprint')
+    page.printMedia(true)
+    assert.equal(page.root.dataset.theme, 'light')
+    page.root.dataset.theme = 'dark'
+    page.toggle.pressed = 'false'
+    page.flushMutations()
+    assert.equal(page.root.dataset.theme, 'light')
+    if (attempt === 0) {
+      page.fire('afterprint')
+      assert.equal(page.root.dataset.theme, 'light')
+      page.printMedia(false)
+    } else {
+      page.printMedia(false)
+      assert.equal(page.root.dataset.theme, 'light')
+      page.fire('afterprint')
+    }
+    page.flushMutations()
+    assert.equal(page.root.dataset.theme, 'dark')
+    assert.equal(page.toggle.pressed, 'true')
+  }
+  assert.deepEqual(page.storageWrites, [])
+})
+
+test('print restores the live saved or system theme, including with missing controls or blocked storage', () => {
+  const saved = visit('/?theme=dark', { 'paper-kit-theme': 'dark' }, { printing: true })
+  assert.equal(saved.root.dataset.theme, 'light')
+  saved.setLocation('/?theme=invalid')
+  saved.writes['paper-kit-theme'] = 'light'
+  saved.systemTheme.matches = true
+  saved.printMedia(false)
+  assert.equal(saved.root.dataset.theme, 'light')
+  assert.equal(saved.toggle.pressed, 'false')
+  assert.deepEqual(saved.storageWrites, [])
+
+  for (const matches of [true, false]) {
+    const page = visit('/ko/?theme=', { 'paper-kit-theme': 'invalid' })
+    page.printMedia(true)
+    assert.equal(page.root.dataset.theme, 'light')
+    page.systemTheme.matches = matches
+    page.printMedia(false)
+    assert.equal(page.root.dataset.theme, matches ? 'dark' : 'light')
+    assert.equal(page.toggle.pressed, String(matches))
+    assert.deepEqual(page.storageWrites, [])
+  }
+
+  const blocked = visit('/', {}, { blocked: true, missingToggle: true })
+  blocked.fire('afterprint')
+  assert.equal(blocked.root.dataset.theme, 'dark')
+  blocked.fire('beforeprint')
+  blocked.fire('afterprint')
+  assert.equal(blocked.root.dataset.theme, 'light')
+  assert.deepEqual(blocked.storageWrites, [])
 })
 
 test('both published pages run the exact entry script before the template theme script', () => {

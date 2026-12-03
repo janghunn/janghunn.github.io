@@ -45,7 +45,7 @@ const other = lang === 'en'
       root.dataset.theme = next
       theme.setAttribute('aria-pressed', String(next === 'dark'))
     }
-    function followSystemTheme({ matches }: MediaQueryListEvent) {
+    function followSystemTheme({ matches }: { matches: boolean }) {
       if (validTheme(requestedTheme())) return
       let saved: string | null = null
       try { saved = localStorage.getItem('paper-kit-theme') } catch {}
@@ -60,6 +60,7 @@ const other = lang === 'en'
     }
     theme.setAttribute('aria-pressed', String(root.dataset.theme === 'dark'))
     systemTheme.addEventListener('change', followSystemTheme)
+    followSystemTheme(systemTheme)
     theme.addEventListener('click', () => {
       const next = root.dataset.theme === 'dark' ? 'light' : 'dark'
       systemTheme.removeEventListener('change', followSystemTheme)
