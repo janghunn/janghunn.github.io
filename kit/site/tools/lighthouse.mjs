@@ -47,7 +47,7 @@ export function compare(runs, baseline) {
 }
 
 async function main() {
-  const out = outputArgument(process.argv.slice(2), '--out', 'lighthouse')
+  const out = await outputArgument(process.argv.slice(2), '--out', 'lighthouse')
   const chrome = await chromePath()
   const baseline = JSON.parse(await readFile(new URL('../checks/lighthouse-baseline.json', import.meta.url), 'utf8'))
   const abort = new AbortController()

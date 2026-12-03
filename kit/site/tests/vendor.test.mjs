@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { closeSync, openSync, readFileSync } from 'node:fs'
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -12,7 +12,7 @@ function run(directory, output, ...args) {
   const file = join(output, 'vendor.log')
   const fd = openSync(file, 'w')
   try {
-    const child = spawnSync(process.execPath, ['kit/site/vendor.mjs', ...args], {
+    const child = spawnSync(process.execPath, args, {
       cwd: directory, stdio: ['ignore', fd, fd],
     })
     if (child.error) throw child.error
@@ -41,7 +41,7 @@ async function fixture(t) {
 }
 
 test('vendor check passes on the real checkout', async t => {
-  const result = run(root, await temporary(t), 'check')
+  const result = run(root, await temporary(t), 'kit/site/vendor.mjs', 'check')
   assert.equal(result.status, 0, result.output)
   assert.match(result.output, /^VENDOR: PASS \(\d+ files, studio [0-9a-f]{40}\)/)
 })
@@ -57,7 +57,7 @@ test('vendor check reports changed, missing and unlisted files and can be retrie
   await writeFile(join(dir, changed), modified)
   await rm(join(dir, missing))
   await writeFile(join(dir, extra), 'extra')
-  const result = run(dir, dir, 'check')
+  const result = run(dir, dir, 'kit/site/vendor.mjs', 'check')
   assert.equal(result.status, 1, result.output)
   assert.match(result.output, /Hash mismatch: dist\/theme.css/)
   assert.match(result.output, /Cannot verify dist\/fonts.css: ENOENT/)
@@ -65,17 +65,50 @@ test('vendor check reports changed, missing and unlisted files and can be retrie
   await writeFile(join(dir, changed), bytes)
   await cp(join(root, missing), join(dir, missing))
   await rm(join(dir, extra))
-  assert.match(run(dir, dir, 'check').output, /VENDOR: PASS/)
+  assert.match(run(dir, dir, 'kit/site/vendor.mjs', 'check').output, /VENDOR: PASS/)
 })
 
 test('invalid vendor update leaves its previous manifest and files in place', async t => {
   const dir = await fixture(t)
   const before = await readFile(join(dir, 'kit/VENDOR.json'))
-  const failed = run(dir, dir, 'update', '--studio', root, '--commit', 'missing!')
+  const failed = run(dir, dir, 'kit/site/vendor.mjs', 'update', '--studio', root, '--commit', 'missing!')
   assert.equal(failed.status, 1, failed.output)
   assert.match(failed.output, /rev-parse --verify/)
   assert.deepEqual(await readFile(join(dir, 'kit/VENDOR.json')), before)
-  assert.match(run(dir, dir, 'check').output, /VENDOR: PASS/)
+  assert.match(run(dir, dir, 'kit/site/vendor.mjs', 'check').output, /VENDOR: PASS/)
+})
+
+test('a build with an unexpected public file leaves both generated paths and the file intact', async t => {
+  const dir = await fixture(t)
+  const kit = join(dir, 'kit/paper-kit')
+  const name = 'keep [한글].txt'
+  const files = ['public/' + name, 'public/fonts/staged.woff2', '.generated/fonts.css']
+  await mkdir(join(kit, 'public/fonts'), { recursive: true })
+  await mkdir(join(kit, '.generated'))
+  for (const file of files) await writeFile(join(kit, file), file)
+  const result = run(dir, dir, 'kit/site/build.mjs', '--check')
+  assert.equal(result.status, 1)
+  assert.ok(result.output.includes('BUILD: unexpected file in kit/paper-kit/public: ' + name), result.output)
+  for (const file of files) assert.equal(await readFile(join(kit, file), 'utf8'), file)
+  await assert.rejects(readFile(join(kit, '.astro/build.lock')), { code: 'ENOENT' })
+})
+
+test('build cleanup rejects a symlink in place of public or its fonts directory', async t => {
+  const dir = await fixture(t)
+  const publicPath = join(dir, 'kit/paper-kit/public')
+  const target = join(dir, 'outside')
+  await mkdir(join(target, 'fonts'), { recursive: true })
+  const marker = join(target, 'fonts/data')
+  await writeFile(marker, 'keep')
+  await symlink(target, publicPath)
+  const build = () => run(dir, dir, 'kit/site/build.mjs', '--check')
+  assert.match(build().output, /BUILD: unexpected file in kit\/paper-kit\/public:/)
+  assert.equal(await readFile(marker, 'utf8'), 'keep')
+  await rm(publicPath)
+  await mkdir(publicPath)
+  await symlink(join(target, 'fonts'), join(publicPath, 'fonts'))
+  assert.match(build().output, /BUILD: unexpected file in kit\/paper-kit\/public: fonts/)
+  assert.equal(await readFile(marker, 'utf8'), 'keep')
 })
 
 test('site lock serializes checks and releases after a failure', async t => {

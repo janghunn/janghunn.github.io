@@ -124,10 +124,21 @@ async function main(args) {
   try {
     await withSiteLock(root, async lock => {
       abort.signal.throwIfAborted()
-      await checkVendor(root)
-      for (const directory of ['public', '.generated']) {
-        await rm(join(root, 'kit/paper-kit', directory), { recursive: true, force: true })
+      const publicPath = join(root, 'kit/paper-kit/public')
+      const publicInfo = await lstat(publicPath).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (publicInfo) {
+        if (!publicInfo.isDirectory()) {
+          throw new Error('unexpected file in kit/paper-kit/public: ' + publicPath)
+        }
+        const entries = await readdir(publicPath, { withFileTypes: true })
+        const unexpected = entries.find(entry => entry.name !== 'fonts' || !entry.isDirectory())
+        if (unexpected) throw new Error('unexpected file in kit/paper-kit/public: ' + unexpected.name)
       }
+      await checkVendor(root)
+      if (publicInfo) await rm(join(publicPath, 'fonts'), { recursive: true, force: true })
+      await rm(join(root, 'kit/paper-kit/.generated'), { recursive: true, force: true })
       const stage = await mkdtemp(join(tmpdir(), 'cv-site-'))
       try {
         await build(stage, lock)

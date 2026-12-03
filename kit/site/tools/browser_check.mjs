@@ -22,16 +22,39 @@ const siteFormats = {
   '.txt': 'text/plain; charset=utf-8',
 }
 const languageLink = '[data-pk="lang-link"]'
+const protectedPaths = ['kit/paper-kit', 'kit/site/checks', 'index.html', 'ko', '_astro', 'fonts']
+  .map(name => path.join(root, name))
 
 export async function reserveOutputDirectory(directory) {
   await mkdir(path.dirname(directory), { recursive: true })
   await mkdir(directory)
 }
 
-export function outputArgument(args, flag, tool) {
+async function canonicalOutput(directory) {
+  try {
+    return await realpath(directory)
+  } catch (error) {
+    const parent = path.dirname(directory)
+    if (error.code !== 'ENOENT' || parent === directory) throw error
+    return path.join(await canonicalOutput(parent), path.basename(directory))
+  }
+}
+
+export async function outputArgument(args, flag, tool) {
   if (!args.length) return null
-  if (args.length === 2 && args[0] === flag && args[1] && !args[1].startsWith('--')) return path.resolve(args[1])
-  throw new Error(`Usage: node kit/site/tools/${tool}.mjs [${flag} <new dir>]`)
+  if (args.length !== 2 || args[0] !== flag || !args[1] || args[1].startsWith('--')) {
+    throw new Error(`Usage: node kit/site/tools/${tool}.mjs [${flag} <new dir>]`)
+  }
+  function requireAllowed(directory) {
+    if (protectedPaths.some(blocked => directory === blocked || directory.startsWith(blocked + path.sep))) {
+      throw new Error(`Refusing ${flag} output in a protected path: ${directory}`)
+    }
+  }
+  const directory = path.resolve(args[1])
+  requireAllowed(directory)
+  const canonical = await canonicalOutput(directory)
+  requireAllowed(canonical)
+  return canonical
 }
 
 export async function chromePath() {
@@ -593,7 +616,7 @@ async function loadExpectedSegments(signal) {
   }
 }
 
-async function matrixPage(page, url, lang, theme, width, file, records) {
+export async function matrixPage(page, url, lang, theme, width, file, records) {
   await page.navigate(url)
   const state = await page.evaluate(async () => {
     await document.fonts.ready
@@ -609,10 +632,12 @@ async function matrixPage(page, url, lang, theme, width, file, records) {
   }
   const problems = renderedRecordProblems(records, await page.evaluate(readRenderedRecords, records))
   requireState(problems.length === 0, 'Rendered CV records', problems)
+  const contrast = auditContrast(await page.evaluate(visibleText))
   await page.evaluate(() => {
     document.activeElement.blur()
     window.scrollTo(0, 0)
   })
+  requireState(contrast.pass, 'Text contrast', contrast.failures.length ? contrast.failures : 'No visible text')
   const iconStatus = await page.evaluate(async () => {
     const icon = document.querySelector('link[rel="icon"]')
     if (icon?.getAttribute('href') !== '/favicon.svg') return 0
@@ -660,8 +685,6 @@ async function matrixPage(page, url, lang, theme, width, file, records) {
       layout.links.every(({ width, height, visibleLabel }) => width >= 44 && height >= 44 && visibleLabel),
     'Narrow navigation labels and link targets', layout)
   }
-  const contrast = auditContrast(await page.evaluate(visibleText))
-  requireState(contrast.pass, 'Text contrast', contrast.failures.length ? contrast.failures : 'No visible text')
   const fonts = await paperFonts(page)
   requireState(fonts.pass, 'Rendered fonts', fonts)
   return file ? capture(page, width, file) : undefined
@@ -823,7 +846,7 @@ async function runChecks(cdp, origin, shots, version, records) {
 }
 
 async function main() {
-  const shots = outputArgument(process.argv.slice(2), '--shots', 'browser_check')
+  const shots = await outputArgument(process.argv.slice(2), '--shots', 'browser_check')
   const chrome = await chromePath()
   const abort = new AbortController()
   const interrupt = signal => abort.abort(new Error('Interrupted by ' + signal))

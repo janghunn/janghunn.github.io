@@ -48,9 +48,11 @@
     // Keep the served link when saving fails, so English still has its explicit pin.
     if (!validLanguage(language) || !save('ws-lang', language)) return;
     var theme = queryValue('theme');
+    var destination = '/' + (validTheme(theme) ? '?theme=' + theme : '') + location.hash;
     event.preventDefault();
-    location.assign((language === 'ko' ? '/ko/' : '/') +
-      (validTheme(theme) ? '?theme=' + theme : '') + location.hash);
+    // Reload an identical URL so the entry script runs even when a fragment is present.
+    if (destination === location.pathname + location.search + location.hash) location.reload();
+    else location.assign(destination);
   }
 
   function updateBrand(event) {
@@ -90,15 +92,6 @@
   }
 
   if (english) {
-    if (requested === 'en' && saved('ws-lang') === 'en') {
-      try {
-        var current = new URL(location.href);
-        current.searchParams.delete('lang');
-        history.replaceState(history.state, '', current);
-      } catch (error) {
-        // Keep the explicit language if history is unavailable.
-      }
-    }
     document.addEventListener('click', updateBrand, true);
     document.addEventListener('auxclick', updateBrand, true);
     document.addEventListener('contextmenu', updateBrand, true);
@@ -107,8 +100,9 @@
   document.addEventListener('click', switchLanguage, true);
 
   window.addEventListener('storage', function (event) {
-    if (event.key === 'ws-lang' && !validLanguage(queryValue('lang')) &&
-        event.newValue === (english ? 'ko' : 'en')) move(event.newValue);
+    if (event.key !== 'ws-lang' || validLanguage(queryValue('lang'))) return;
+    var language = saved('ws-lang');
+    if (language === (english ? 'ko' : 'en')) move(language);
   });
 
   var root = document.documentElement;

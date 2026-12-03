@@ -6,12 +6,17 @@ import vm from 'node:vm'
 const source = readFileSync(new URL('../../paper-kit/src/site/lang.js', import.meta.url), 'utf8')
 
 function visit(url, saved = {}, {
-  blocked = false, blockedWrites = false, hreflang, missingBrand = false, blockedHistory = false,
+  blocked = false, blockedWrites = false, hreflang, missingBrand = false,
   query = URLSearchParams, printing = false, missingToggle = false,
 } = {}) {
   const redirects = []
   const navigations = []
-  const location = { replace: to => redirects.push(to), assign: to => navigations.push(to) }
+  const reloads = []
+  const location = {
+    replace: to => redirects.push(to),
+    assign: to => navigations.push(to),
+    reload: () => reloads.push(location.pathname + location.search + location.hash),
+  }
   function setLocation(to) {
     const { pathname, search, hash, href } = new URL(to, 'https://example.test')
     Object.assign(location, { pathname, search, hash, href })
@@ -55,7 +60,6 @@ function visit(url, saved = {}, {
     history: {
       state: { sample: 1 },
       replaceState(state, title, to) {
-        if (blockedHistory) throw new Error('history denied')
         assert.deepEqual(state, { sample: 1 })
         setLocation(to)
         historyWrites.push(location.pathname + location.search + location.hash)
@@ -99,7 +103,7 @@ function visit(url, saved = {}, {
     for (const listener of captured.get(name) ?? []) listener(event)
     events.get(name)?.(event)
   }
-  return { writes, storageWrites, redirects, navigations, historyWrites, setLocation, brand, link, rewriteLink,
+  return { writes, storageWrites, redirects, navigations, reloads, historyWrites, setLocation, brand, link, rewriteLink,
     root, toggle, systemTheme, flushMutations: () => notify?.(), fire: dispatch,
     capture: (name, target = brand) => dispatch(name, { target }),
     click(overrides, name = 'click') {
@@ -149,15 +153,37 @@ test('Korean aliases stay Korean except for explicit English, without redirect l
 test('primary capture clicks save and navigate before DOMContentLoaded, keeping only a valid theme and the hash', () => {
   for (const [url, hreflang, expected] of [
     ['/ko/index.html?theme=dark&lang=ko&x=1#한글', 'en', '/?theme=dark#%ED%95%9C%EA%B8%80'],
-    ['/?theme=light&lang=en#about', 'ko', '/ko/?theme=light#about'],
-    ['/?theme=%FF#top', 'ko', '/ko/#top'],
-    ['/?theme=#top', 'ko', '/ko/#top'],
+    ['/?theme=light&lang=en#about', 'ko', '/?theme=light#about'],
+    ['/?theme=%FF#top', 'ko', '/#top'],
+    ['/?theme=#top', 'ko', '/#top'],
   ]) {
     const page = visit(url, {}, { hreflang })
     assert.equal(page.click({ target: { closest: page.link.closest } }), true)
     assert.deepEqual(page.storageWrites, [['ws-lang', hreflang]])
     assert.deepEqual(page.navigations, [expected])
     assert.deepEqual(page.redirects, [])
+  }
+})
+
+test('a second tab’s English choice wins when an earlier Korean navigation arrives', () => {
+  const first = visit('/?lang=en&theme=dark#education', { 'ws-lang': 'en' }, { hreflang: 'ko' })
+  assert.equal(first.click(), true)
+  const [arrival] = first.navigations
+  assert.deepEqual(visit(arrival, first.writes).redirects, ['/ko/?theme=dark#education'])
+  const second = visit('/ko/', first.writes, { hreflang: 'en' })
+  assert.equal(second.click(), true)
+  assert.equal(second.writes['ws-lang'], 'en')
+  assert.equal(arrival, '/?theme=dark#education')
+  assert.deepEqual(visit(arrival, second.writes).redirects, [])
+})
+
+test('choosing Korean reloads the unpinned English URL when the destination is identical', () => {
+  for (const url of ['/', '/?theme=dark#about']) {
+    const page = visit(url, {}, { hreflang: 'ko' })
+    assert.equal(page.click(), true)
+    assert.deepEqual(page.reloads, [url])
+    assert.deepEqual(page.navigations, [])
+    assert.deepEqual(visit(url, page.writes).redirects, ['/ko' + url])
   }
 })
 
@@ -227,24 +253,17 @@ test('brand activation uses live pins in capture before DOMContentLoaded', () =>
   visit('/?lang=en', {}, { missingBrand: true }).capture('click')
 })
 
-test('saved English clears a redundant query pin and allows later Korean storage updates', () => {
-  const pinned = '/?lang=en&theme=dark&x=%ED%95%9C#about'
-  const page = visit(pinned, { 'ws-lang': 'en' })
-  assert.deepEqual(page.historyWrites, ['/?theme=dark&x=%ED%95%9C#about'])
-  page.fire('storage', { key: 'ws-lang', newValue: 'ko' })
-  assert.deepEqual(page.redirects, ['/ko/?theme=dark&x=%ED%95%9C#about'])
-
-  for (const saved of [{}, { 'ws-lang': 'ko' }]) {
-    const newTab = visit(pinned, saved)
-    assert.deepEqual(newTab.historyWrites, [])
-    newTab.fire('storage', { key: 'ws-lang', newValue: 'ko' })
-    assert.deepEqual(newTab.redirects, [])
-  }
-
-  const restricted = visit(pinned, { 'ws-lang': 'en' }, { blockedHistory: true })
-  assert.deepEqual(restricted.historyWrites, [])
-  restricted.fire('storage', { key: 'ws-lang', newValue: 'ko' })
-  assert.deepEqual(restricted.redirects, [])
+test('middle-clicking English keeps its query pin with saved English and a later Korean choice', () => {
+  const original = visit('/ko/?theme=dark#about', { 'ws-lang': 'en' }, { hreflang: 'en' })
+  assert.equal(original.click({ button: 1 }, 'auxclick'), false)
+  assert.deepEqual(original.storageWrites, [])
+  const pinned = visit(original.link.href, original.writes)
+  assert.deepEqual(pinned.historyWrites, [])
+  const otherTab = visit('/', original.writes, { hreflang: 'ko' })
+  assert.equal(otherTab.click(), true)
+  pinned.writes['ws-lang'] = otherTab.writes['ws-lang']
+  pinned.fire('storage', { key: 'ws-lang', newValue: 'ko' })
+  assert.deepEqual(pinned.redirects, [])
 })
 
 test('the served Korean header has an explicit English twin before scripts run', () => {
@@ -278,21 +297,27 @@ test('the English twin stays explicit for new tabs and after each header rewrite
   assert.equal(english.link.href, '/ko/?theme=dark#about')
 })
 
-test('cross-tab changes redirect only for a valid other language without an explicit choice', () => {
+test('queued storage events follow the live other language only on an unpinned URL', () => {
   for (const [url, current, other, target] of [
     ['/?lang=nonsense&theme=dark#about', 'en', 'ko', '/ko/?lang=nonsense&theme=dark#about'],
     ['/ko/?theme=dark#about', 'ko', 'en', '/?theme=dark#about'],
   ]) {
-    const page = visit(url)
-    for (const newValue of [null, 'xx', current]) page.fire('storage', { key: 'ws-lang', newValue })
+    const page = visit(url, { 'ws-lang': current })
+    for (const value of [null, 'xx', current]) {
+      page.writes['ws-lang'] = value
+      page.fire('storage', { key: 'ws-lang', newValue: other })
+    }
+    assert.deepEqual(page.redirects, [])
+    page.writes['ws-lang'] = other
     page.fire('storage', { key: 'ws-theme', newValue: other })
     assert.deepEqual(page.redirects, [])
-    page.fire('storage', { key: 'ws-lang', newValue: other })
+    page.fire('storage', { key: 'ws-lang', newValue: current })
     assert.deepEqual(page.redirects, [target])
     assert.deepEqual(visit(target, { 'ws-lang': other }).redirects, [])
   }
   for (const [url, other] of [['/?lang=en', 'ko'], ['/ko/?lang=ko', 'en']]) {
     const page = visit(url)
+    page.writes['ws-lang'] = other
     page.fire('storage', { key: 'ws-lang', newValue: other })
     assert.deepEqual(page.redirects, [])
   }
@@ -315,6 +340,8 @@ test('blocked storage and unavailable query parsing leave language navigation us
   assert.deepEqual(page.redirects, [])
   assert.deepEqual(page.navigations, [])
   assert.deepEqual(page.writes, preferences)
+  page.fire('storage', { key: 'ws-lang', newValue: 'ko' })
+  assert.deepEqual(page.redirects, [])
   const readOnly = visit('/ko/', preferences, { blockedWrites: true, hreflang: 'en' })
   assert.equal(readOnly.click(), false)
   assert.deepEqual(readOnly.navigations, [])

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtemp, rm, symlink, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtemp, rm, symlink, mkdir, open, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -46,15 +46,45 @@ test('browser allowance accepts local requests and rejects external or malformed
   }
 })
 
-test('screenshot sizes and registration arguments are validated', () => {
+test('screenshot sizes and registration arguments are validated', async () => {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG3sAAAAASUVORK5CYII=', 'base64')
   verifyPng(png, 1, 1)
   assert.throws(() => verifyPng(png, 390, 1), /expected resolution/)
   assert.throws(() => verifyPng(png.subarray(0, -1), 1, 1), /expected resolution/)
   assert.throws(() => verifyPng(Buffer.alloc(50), 1, 1), /expected resolution/)
-  assert.equal(outputArgument([], '--shots', 'browser_check'), null)
-  assert.equal(outputArgument(['--shots', '/tmp/안'], '--shots', 'browser_check'), '/tmp/안')
-  assert.throws(() => outputArgument(['--shots', ''], '--shots', 'browser_check'), /Usage:/)
+  assert.equal(await outputArgument([], '--shots', 'browser_check'), null)
+  assert.equal(await outputArgument(['--shots', '/tmp/안'], '--shots', 'browser_check'), '/tmp/안')
+  await assert.rejects(async () => outputArgument(['--shots', ''], '--shots', 'browser_check'), /Usage:/)
+})
+
+test('both evidence CLI flags reject protected paths before using Chrome', async t => {
+  const temp = await mkdtemp(join(tmpdir(), 'cv-protected-evidence-'))
+  t.after(() => rm(temp, { recursive: true, force: true }))
+  const alias = join(temp, '공개')
+  await symlink(join(root, 'ko'), alias)
+  for (const [tool, flag] of [['browser_check', '--shots'], ['lighthouse', '--out']]) {
+    for (const blocked of ['kit/paper-kit', 'kit/site/checks', 'index.html', 'ko', '_astro', 'fonts']) {
+      const protectedPath = join(root, blocked)
+      for (const output of [protectedPath, join(protectedPath, 'missing', 'evidence')]) {
+        await assert.rejects(async () => outputArgument([flag, output], flag, tool), /protected path/)
+      }
+    }
+    const output = join(alias, 'missing', 'evidence')
+    const logPath = join(temp, tool + '.log')
+    const log = await open(logPath, 'w')
+    try {
+      const run = spawnSync(process.execPath, [`kit/site/tools/${tool}.mjs`, flag, output], {
+        cwd: root, env: { ...process.env, CHROME: join(temp, 'no-chrome') },
+        stdio: ['ignore', log.fd, log.fd],
+      })
+      assert.equal(run.status, 1, run.error?.message)
+    } finally {
+      await log.close()
+    }
+    assert.match(await readFile(logPath, 'utf8'), new RegExp(`Refusing ${flag} output in a protected path`))
+    await assert.rejects(readFile(output), { code: 'ENOENT' })
+    assert.equal(await outputArgument([flag, join(root, 'ko-evidence')], flag, tool), join(root, 'ko-evidence'))
+  }
 })
 
 test('evidence reservation creates absent parents and preserves an existing final directory', async t => {
@@ -178,6 +208,48 @@ test('the skip link must receive focus, reveal a visible box in the viewport, an
   assert.deepEqual(audit(), failure)
   link.style.opacity = '0.5'
   assert.deepEqual(audit(), [])
+})
+
+test('the page audit rejects a focused skip link with the same text and background colors', async () => {
+  const selector = 'a[href="#main"]'
+  const skip = element('A', [textNode('Skip to content')], '#main')
+  const paragraph = element('P', [textNode('Visible paragraph')])
+  const doc = renderedDocument({ [selector]: skip, 'body, body *': paragraph })
+  const queryAll = doc.querySelectorAll
+  doc.querySelectorAll = selector => selector === 'body, body *' ? [skip, paragraph] : queryAll(selector)
+  doc.documentElement = { lang: 'en', dataset: { theme: 'light' }, scrollWidth: 1440 }
+  doc.fonts = []
+  doc.querySelector = selector => {
+    if (selector === 'link[rel="icon"]') return { getAttribute: () => '/favicon.svg' }
+    if (selector === '#section-nav') return { querySelector: () => paragraph, querySelectorAll: () => [] }
+    return { ...paragraph, getAttribute: () => 'false' }
+  }
+  skip.closest = selector => selector.includes('.sr-only:not(:focus)') && doc.activeElement !== skip ? skip : null
+  skip.blur = () => { doc.activeElement = null }
+  paragraph.closest = () => null
+  for (const node of [skip, paragraph]) Object.assign(node.style, {
+    backgroundColor: 'rgb(255, 255, 255)', backgroundImage: 'none', fontSize: '16px', fontWeight: '600',
+    color: node === skip ? 'rgb(255, 255, 255)' : 'rgb(0, 0, 0)', paddingBottom: '0px',
+  })
+  const page = {
+    async navigate() {},
+    async send(method, { key }) {
+      assert.equal(method, 'Input.dispatchKeyEvent')
+      assert.equal(key, 'Tab')
+      doc.activeElement = skip
+    },
+    async evaluate(fn, ...args) {
+      if (fn === browser.readRenderedRecords) return fn(...args, doc, node => node.style)
+      return vm.runInNewContext(`(${fn})()`, {
+        document: doc, Node, getComputedStyle: node => node.style, innerWidth: 1440, innerHeight: 900,
+        fetch: () => ({ status: 200 }), window: { scrollTo() {} },
+      })
+    },
+  }
+  const records = [{ selector, segments: { 'Skip to content': 1 }, links: [['#main', 'Skip to content']] }]
+  await assert.rejects(browser.matrixPage(page, 'https://example.test/', 'en', 'light', 1440, null, records),
+    /Text contrast: .*"text":"Skip to content","ratio":1/)
+  assert.equal(doc.activeElement, null)
 })
 
 test('rendered text and link labels require text rects and at least half effective opacity', () => {
