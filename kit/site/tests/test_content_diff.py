@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'checks' / 'content_diff.py'
 SPEC = importlib.util.spec_from_file_location('content_diff', SCRIPT)
@@ -96,12 +97,45 @@ class ContentDiffTests(unittest.TestCase):
                            check=True, capture_output=True)
             segments = json.loads(destination.read_text(encoding='utf-8'))
         self.assertEqual(set(segments), {'en', 'ko'})
-        self.assertIn('© 2026 Janghun Kim', segments['en'])
-        self.assertIn('© 2026 김장훈', segments['ko'])
-        self.assertIn('Feed-forward 3DGS', segments['en'])
-        self.assertIn('자유 시점 렌더링', segments['ko'])
-        self.assertNotIn('Research interests', segments['en'])
-        self.assertNotIn('연구 관심사', segments['ko'])
+        en, ko = ({record['selector']: record for record in segments[lang]} for lang in ('en', 'ko'))
+        self.assertEqual(en['footer']['segments']['© 2026 Janghun Kim'], 1)
+        self.assertEqual(ko['footer']['segments']['© 2026 김장훈'], 1)
+        self.assertEqual(en['#about']['segments']['Feed-forward 3DGS'], 1)
+        self.assertEqual(ko['#about']['segments']['자유 시점 렌더링'], 1)
+        self.assertNotIn('Research interests', en['#about']['segments'])
+        self.assertNotIn('연구 관심사', ko['#about']['segments'])
+        self.assertEqual(en['#publications']['links'], [])
+        self.assertTrue(en['#publications']['excludeEntries'])
+        first = en['#publications > ul > li:nth-of-type(1)']
+        self.assertEqual(first['segments']['Paper'], 1)
+        self.assertIn(['https://arxiv.org/abs/2611.26045', 'Paper'], first['links'])
+
+    def test_segments_export_exclusively_creates_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / 'segments.json'
+            destination.write_text('existing', encoding='utf-8')
+            failed = subprocess.run([sys.executable, '-B', str(SCRIPT), '--segments', str(destination)],
+                                    capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 1, failed.stderr)
+            self.assertIn('File exists', failed.stderr)
+            self.assertEqual(destination.read_text(encoding='utf-8'), 'existing')
+
+    def test_segments_export_refuses_protected_paths_and_symlink_aliases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            temporary = Path(directory)
+            root = temporary / 'site'
+            protected = [root / path for path in ('kit/site/checks', 'ko', '_astro', 'fonts', 'kit/paper-kit')]
+            for path in protected:
+                path.mkdir(parents=True)
+            alias = temporary / 'alias'
+            alias.symlink_to(protected[0], target_is_directory=True)
+            destinations = [root / 'index.html', *(path / 'probe.json' for path in protected), alias / 'probe.json']
+            with patch.object(content_diff, 'ROOT', root):
+                for destination in destinations:
+                    with self.subTest(destination=destination):
+                        with self.assertRaisesRegex(ValueError, 'Refusing --segments'):
+                            content_diff.write_segments(destination, {'en': self.en})
+                        self.assertFalse(destination.exists())
 
     def test_segments_export_removes_temporary_file_on_publish_failure(self):
         with tempfile.TemporaryDirectory() as directory:

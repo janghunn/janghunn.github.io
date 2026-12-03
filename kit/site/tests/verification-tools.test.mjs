@@ -3,6 +3,7 @@ import { mkdtemp, rm, symlink, mkdir, readFile, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import vm from 'node:vm'
 import * as browser from '../tools/browser_check.mjs'
 import { compare, readRun } from '../tools/lighthouse.mjs'
 import { root } from '../vendor.mjs'
@@ -68,11 +69,98 @@ test('screenshot reservation creates absent parents and preserves an existing fi
   assert.equal(await readFile(marker, 'utf8'), 'existing')
 })
 
-test('rendered comparison rejects segments absent from normalized body text', () => {
-  const expected = ['Feed-forward 3DGS', '자유 시점 렌더링', '© 2026 김장훈']
-  assert.deepEqual(browser.missingRenderedSegments(expected, 'Feed-forward\n3DGS\t© 2026 김장훈'), ['자유 시점 렌더링'])
-  assert.deepEqual(browser.missingRenderedSegments(expected, 'Feed-forward   3DGS\n자유 시점 렌더링\n© 2026 김장훈'), [])
-  assert.deepEqual(browser.missingRenderedSegments(expected, ''), expected)
+test('rendered record comparison rejects a hidden link and text repeated in another publication', () => {
+  const expected = [
+    { selector: '#paper-one', segments: { Paper: 1, 'Shared detail': 1 }, links: [['/one', 'Paper']] },
+    { selector: '#paper-two', segments: { Paper: 1, 'Shared detail': 1 }, links: [['/two', 'Paper']] },
+  ]
+  function pageRecord(href) {
+    const parent = { style: { display: 'block', visibility: 'visible', opacity: '1' } }
+    const link = { style: { ...parent.style }, parentElement: parent, innerText: 'Paper',
+      getAttribute: () => href, matches: () => false, getClientRects: () => [{ width: 60, height: 44 }] }
+    return { style: { ...parent.style }, innerText: 'Paper\nShared   detail', querySelectorAll: () => [link], link }
+  }
+  const first = pageRecord('/one')
+  const second = pageRecord('/two')
+  const doc = { querySelectorAll: selector => selector === '#paper-one' ? [first] : [second] }
+  const audit = () => browser.renderedRecordProblems(expected,
+    browser.readRenderedRecords(expected, doc, element => element.style))
+  assert.deepEqual(audit(), [])
+  first.link.parentElement.style.display = 'none'
+  first.innerText = 'Paper\nShared detail' // The title still uses the link label.
+  assert.deepEqual(audit(), ['#paper-one: link /one [Paper] expected 1, rendered 0'])
+  first.link.parentElement.style.display = 'block'
+  first.link.style.visibility = 'hidden'
+  assert.deepEqual(audit(), ['#paper-one: link /one [Paper] expected 1, rendered 0'])
+  first.link.style.visibility = 'visible'
+  first.link.getClientRects = () => [{ width: 0, height: 44 }]
+  assert.deepEqual(audit(), ['#paper-one: link /one [Paper] expected 1, rendered 0'])
+  first.link.getClientRects = () => [{ width: 60, height: 44 }]
+  first.innerText = 'Paper'
+  assert.deepEqual(audit(), ['#paper-one: text "Shared detail" expected 1, rendered 0'])
+  first.innerText = 'Paper\nShared detail\nShared detail'
+  assert.deepEqual(audit(), ['#paper-one: text "Shared detail" expected 1, rendered 2'])
+})
+
+test('rendered section records exclude entry text and the twin keeps its language flag', () => {
+  const style = { display: 'block', visibility: 'visible', opacity: '1' }
+  const heading = { style, tagName: 'H2', innerText: 'Software', querySelectorAll: () => [] }
+  const section = { style, children: [heading, { tagName: 'UL', innerText: 'Software' }] }
+  const twin = { style, getClientRects: () => [{ width: 60, height: 44 }], innerText: 'English',
+    matches: () => true, getAttribute: () => '/?lang=en&theme=dark' }
+  const header = { style, innerText: 'English', querySelectorAll: () => [twin] }
+  const expected = [
+    { selector: '#software', excludeEntries: true, segments: { Software: 1 }, links: [] },
+    { selector: 'header', segments: { English: 1 }, links: [['/?lang=en', 'English']] },
+  ]
+  const doc = { baseURI: 'https://example.test/ko/', querySelectorAll: selector => [selector === 'header' ? header : section] }
+  const observed = browser.readRenderedRecords(expected, doc, element => element.style)
+  assert.deepEqual(browser.renderedRecordProblems(expected, observed), [])
+})
+
+test('both built pages link to the restored SVG and the server returns it', async () => {
+  const icon = await staticResponse(root, { method: 'GET', url: '/favicon.svg' })
+  assert.equal(icon.status, 200)
+  assert.equal(icon.headers['Content-Type'], 'image/svg+xml')
+  assert.deepEqual(icon.body, await readFile(join(root, 'favicon.svg')))
+  for (const page of pages) {
+    const html = await readFile(join(root, page), 'utf8')
+    assert.match(html, /<link rel="icon" href="\/favicon.svg" type="image\/svg\+xml">/, page)
+  }
+})
+
+test('the built header follows an OS theme change unless pinned by the URL or a toggle click', async () => {
+  const html = await readFile(join(root, 'index.html'), 'utf8')
+  const script = html.match(/<script[^>]+src="\/(_astro\/SiteHeader[^\"]+)"/)?.[1]
+  assert.ok(script)
+  const source = await readFile(join(root, script), 'utf8')
+  for (const search of ['', '?theme=light']) {
+    const html = { dataset: { theme: 'light' } }
+    const system = new EventTarget()
+    const theme = new EventTarget()
+    const attributes = new Map()
+    theme.setAttribute = (name, value) => attributes.set(name, value)
+    const language = Object.assign(new EventTarget(), { dataset: { twin: '/ko/' } })
+    const storage = new Map()
+    const location = new URL('https://example.test/' + search)
+    vm.runInNewContext(source, {
+      URL, URLSearchParams, matchMedia: () => system, window: new EventTarget(), location,
+      document: { documentElement: html, querySelector: selector => selector.includes('theme-toggle') ? theme : language },
+      localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    })
+    const change = matches => system.dispatchEvent(Object.assign(new Event('change'), { matches }))
+    change(true)
+    assert.equal(html.dataset.theme, search ? 'light' : 'dark')
+    assert.equal(attributes.get('aria-pressed'), search ? 'false' : 'true')
+    if (!search) {
+      change(false)
+      assert.equal(html.dataset.theme, 'light')
+      theme.dispatchEvent(new Event('click'))
+      change(false)
+      assert.equal(html.dataset.theme, 'dark')
+      assert.equal(attributes.get('aria-pressed'), 'true')
+    }
+  }
 })
 
 test('both built pages print the contact, publication and software URLs with wrapping', async () => {
@@ -94,7 +182,25 @@ test('both built pages cap mobile navigation to a scrollable row with 44 px targ
   for (const page of pages) {
     const html = await readFile(join(root, page), 'utf8')
     assert.match(html, /@media screen and \(width < 64rem\)\s*\{\s*#section-nav > ul\s*\{\s*flex-wrap: nowrap;\s*overflow-x: auto;/, page)
-    assert.match(html, /#section-nav a\s*\{\s*min-width: var\(--size-target-web\);/, page)
+    assert.match(html, /#section-nav > ul\s*\{[^}]*column-gap: 0;/, page)
+    assert.match(html, /#section-nav a\s*\{\s*padding-inline: var\(--spacing-3\);/, page)
+    assert.doesNotMatch(html, /#section-nav a\s*\{[^}]*min-width:/, page)
+  }
+})
+
+test('both built pages set a shared semibold pill weight', async () => {
+  for (const page of pages) {
+    const html = await readFile(join(root, page), 'utf8')
+    assert.match(html, /\.pk-pill\s*\{\s*font-weight: var\(--font-weight-semibold\);/, page)
+  }
+})
+
+test('both built pages give the toggle a color-independent state mark and a shared border', async () => {
+  for (const page of pages) {
+    const html = await readFile(join(root, page), 'utf8')
+    assert.match(html, /\[data-pk="theme-toggle"\]\s*\{[^}]*border: var\(--border-hairline\) solid var\(--color-border-strong\);/, page)
+    assert.match(html, /\[data-pk="theme-toggle"\]::before\s*\{[^}]*content: "";[^}]*solid currentColor;/, page)
+    assert.match(html, /\[data-pk="theme-toggle"\]\[aria-pressed="true"\]::before\s*\{\s*background: currentColor;/, page)
   }
 })
 

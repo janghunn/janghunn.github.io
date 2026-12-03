@@ -11,11 +11,15 @@ interface Props {
   route: '/' | `/${string}/`
   nav?: { href: string, label: string }[]
   mainId?: string
+  twin?: string
 }
-const { lang, title, description, route, nav = [], mainId = 'content' } = Astro.props
+const { lang, title, description, route, nav = [], mainId = 'content', twin } = Astro.props
 const ui = content.ui[lang]
 const en = route
 const ko = '/ko' + route
+if (twin !== undefined && (typeof twin !== 'string' || !twin.startsWith('/') || /\/\/|[\s#\\\u0000-\u001f\u007f]/u.test(twin))) {
+  throw new Error('twin must be a root-relative path with an optional query')
+}
 ---
 <!doctype html>
 <html lang={lang} data-theme="light">
@@ -41,7 +45,7 @@ const ko = '/ko' + route
     <a class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-4 focus:z-20 pk-pill" href={'#' + mainId}>
       {ui.skip}
     </a>
-    <SiteHeader {lang} {nav} twin={lang === 'en' ? ko : en} />
+    <SiteHeader {lang} {nav} twin={twin ?? (lang === 'en' ? ko : en)} />
     <main id={mainId} class="pk-frame space-y-12 pt-8 pb-12 lg:space-y-20 lg:pt-12 lg:pb-20">
       <slot />
     </main>

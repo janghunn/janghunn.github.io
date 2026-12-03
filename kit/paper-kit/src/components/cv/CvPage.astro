@@ -5,8 +5,8 @@ import Button from '../Button.astro'
 import BibtexCopy from '../BibtexCopy.astro'
 import { content, cvSectionIds, type Lang, type CV } from '../../lib/content'
 
-interface Props { lang: Lang, cv: CV, route: '/' | `/${string}/`, mainId?: string }
-const { lang, cv, route, mainId } = Astro.props
+interface Props { lang: Lang, cv: CV, route: '/' | `/${string}/`, mainId?: string, twin?: string }
+const { lang, cv, route, mainId, twin } = Astro.props
 const ui = content.ui[lang]
 const sections = (cv.sections ?? cvSectionIds.filter(id => cv[id] !== undefined)).map(id => {
   const label = ui.sections[id]
@@ -16,7 +16,7 @@ const sections = (cv.sections ?? cvSectionIds.filter(id => cv[id] !== undefined)
 const nav = cv.sections && sections.map(({ id, label }) => ({ href: '#' + id, label }))
 const pill = 'inline-block rounded-full bg-accent-subtle px-3 py-1 text-sm text-accent-text'
 ---
-<BaseLayout {lang} {route} {mainId} {nav} title={cv.person.name + ' · ' + ui.cv} description={cv.description ?? cv.bio}>
+<BaseLayout {lang} {route} {mainId} {nav} {twin} title={cv.person.name + ' · ' + ui.cv} description={cv.description ?? cv.bio}>
   <slot name="head" slot="head" />
   <div class="cv-column mx-auto space-y-10">
     <section id="top" class="space-y-4">

@@ -50,15 +50,15 @@ node kit/site/build.mjs
 
 ## Language and theme
 
-A visit to `/?lang=ko` or to `/` with a saved Korean preference takes the visitor to `/ko/`. The Korean route takes precedence over the saved preference on a direct visit. An explicit `?lang=en` returns to English. The English link includes that query so it works when opened in a new tab, and the English brand link preserves an explicit English query. Redirects preserve the query and fragment. The language link saves the visitor’s choice in `ws-lang`, and tabs without an explicit language query follow changes to that preference. With JavaScript disabled, each route displays its own language.
+A visit to `/?lang=ko` or to `/` with a saved Korean preference takes the visitor to `/ko/`. The Korean route takes precedence over the saved preference on a direct visit. The English link includes `?lang=en` so it opens in English even in a new tab. Clicking the language link saves the choice in `ws-lang`. On the English route, a saved English choice removes the redundant query flag so the tab can follow later changes to that preference. An English brand click carries the active language and theme query flags to the homepage. Redirects preserve the query and fragment. With JavaScript disabled, each route displays its own language.
 
-The site migrates a saved light or dark choice from `ws-theme` when `paper-kit-theme` is unset. The template applies an explicit `?theme=` first. Theme changes apply in the current tab.
+The site migrates a saved light or dark choice from `ws-theme` when `paper-kit-theme` is unset. The template applies an explicit `?theme=` first and follows system theme changes when the visitor has no explicit or saved theme. Theme changes apply in the current tab.
 
 ## Template differences
 
 - The header brand links to the home route for its language. The header has a text-labelled theme button, a language link, and a scrollable row of section links on small screens.
 - The masthead separates the name and affiliation. Timeline entries place the title first and join the date and first detail line. The existing section IDs, `#main` skip target and `#section-nav` remain.
-- Each route carries its localized title and description in the HTML. The favicon was removed.
+- Each route carries its localized title and description in the HTML and uses the published favicon.
 - The footer keeps the copyright and shows the S-Core Dream notice in both languages. It links to the two local font licences. The web-style-classic attribution and Lato licence line have been removed.
 
 The fonts are served locally from `fonts/`. Geist and Geist Mono are covered by the [SIL Open Font License](fonts/OFL-Geist.txt). The [S-Core Dream licence](fonts/LICENSE-S-Core-Dream.txt) and its [original notice](fonts/LICENSE-S-Core-Dream.png) are included with the Korean fonts.

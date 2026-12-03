@@ -1,9 +1,10 @@
 """Compare the published CV and the generated routes, using their visible HTML."""
 import argparse
 import json
+import os
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
@@ -139,7 +140,7 @@ class Page:
              if element.tag == 'a' and 'href' in element.attrs],
         )
 
-    def records(self):
+    def records(self, *, include_labels=True):
         elements = list(self.walk(self.document))
         visible = set(elements)
         all_elements = list(self.walk(self.document, visible_only=False))
@@ -189,10 +190,10 @@ class Page:
             if section == 'about':
                 labels = [child.attrs.get('data-ko-label' if self.published and self.lang == 'ko' else 'aria-label')
                           for child in descendants if child.tag == 'ul']
-                if len(labels) == 1 and labels[0]:
-                    record.text.append(normalize(labels[0]))
-                else:
+                if len(labels) != 1 or not labels[0]:
                     problems.append('Expected one labeled research interests list')
+                elif include_labels:
+                    record.text.append(normalize(labels[0]))
             records[section] = [record, *(self.record(entry) for entry in entries)]
         return records, headings, problems
 
@@ -280,24 +281,41 @@ def reconcile(differences, expected):
 
 
 def write_segments(destination, generated):
+    protected = [ROOT / path for path in ('kit/site/checks', 'index.html', 'ko', '_astro', 'fonts', 'kit/paper-kit')]
+    lexical = Path(os.path.abspath(destination))
+    destination = destination.parent.resolve() / destination.name
+    if any(blocked in (path, *path.parents) for path in (lexical, destination) for blocked in protected):
+        raise ValueError(f'Refusing --segments output in a protected path: {destination}')
     segments = {}
     for lang, html in generated.items():
-        page = Page(html, lang)
-        segments[lang] = list(page.segments(page.document, frozenset()))
+        records, _, _ = Page(html, lang).records(include_labels=False)
+        segments[lang] = []
+        for name, entries in records.items():
+            if name == 'skip':
+                continue  # The static check covers the focus-only skip link.
+            selector = name if name in {'header', 'footer'} else '#' + name
+            for index, record in enumerate(entries):
+                segments[lang].append({
+                    'selector': f'{selector} > ul > li:nth-of-type({index})' if index else selector,
+                    'excludeEntries': not index and name in ENTRY_SECTIONS,
+                    'segments': Counter(record.text),
+                    'links': record.links,
+                })
     with NamedTemporaryFile(mode='w', encoding='utf-8', dir=destination.parent, delete=False) as file:
         temporary = Path(file.name)
         try:
             json.dump(segments, file, ensure_ascii=False, indent=2)
             file.write('\n')
             file.close()
-            temporary.replace(destination)
+            # Link the complete file exclusively. A competing writer cannot replace it.
+            os.link(temporary, destination)
         finally:
             temporary.unlink(missing_ok=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--segments', type=Path, help='write expected rendered text segments to this JSON file')
+    parser.add_argument('--segments', type=Path, help='write expected rendered text and links to a new JSON file')
     options = parser.parse_args()
     published = (CHECKS / 'published-9b8d1a8.html.fixture').read_text(encoding='utf-8')
     expected = json.loads((CHECKS / 'content-diff-expected.json').read_text(encoding='utf-8'))

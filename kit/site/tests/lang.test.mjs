@@ -5,18 +5,25 @@ import vm from 'node:vm'
 
 const source = readFileSync(new URL('../../paper-kit/src/site/lang.js', import.meta.url), 'utf8')
 
-function visit(url, saved = {}, { blocked = false, hreflang, missingLink = false, missingBrand = false, query = URLSearchParams } = {}) {
-  const { pathname, search, hash } = new URL(url, 'https://example.test')
-  const writes = { ...saved }
+function visit(url, saved = {}, { blocked = false, hreflang, missingLink = false, missingBrand = false, blockedHistory = false, query = URLSearchParams } = {}) {
   const redirects = []
+  const location = { replace: to => redirects.push(to) }
+  function setLocation(to) {
+    const { pathname, search, hash, href } = new URL(to, 'https://example.test')
+    Object.assign(location, { pathname, search, hash, href })
+  }
+  setLocation(url)
+  const writes = { ...saved }
   const events = new Map()
-  const attrs = new Map(Object.entries({ hreflang, 'data-twin': pathname.startsWith('/ko/') ? '/' : '/ko/' }))
+  const captured = new Map()
+  const historyWrites = []
+  const attrs = new Map(Object.entries({ hreflang, 'data-twin': location.pathname.startsWith('/ko/') ? '/?lang=en' : '/ko/' }))
   const link = {
     getAttribute: name => attrs.get(name),
     setAttribute: (name, value) => attrs.set(name, value),
     addEventListener: (name, listener) => events.set(name, listener),
   }
-  const brand = { href: '/' }
+  const brand = { href: '/', closest: () => brand }
   // SiteHeader always derives its href from data-twin and the current theme and hash.
   function rewriteLink(current) {
     const at = new URL(current, 'https://example.test')
@@ -30,22 +37,34 @@ function visit(url, saved = {}, { blocked = false, hreflang, missingLink = false
   const deny = () => { if (blocked) throw new Error('storage denied') }
   vm.runInNewContext(source, {
     URL, URLSearchParams: query,
-    location: { pathname, search, hash, href: new URL(url, 'https://example.test').href, replace: to => redirects.push(to) },
+    location,
+    history: {
+      state: { sample: 1 },
+      replaceState(state, title, to) {
+        if (blockedHistory) throw new Error('history denied')
+        assert.deepEqual(state, { sample: 1 })
+        setLocation(to)
+        historyWrites.push(location.pathname + location.search + location.hash)
+      },
+    },
     localStorage: {
       getItem(key) { deny(); return Object.hasOwn(writes, key) ? writes[key] : null },
       setItem(key, value) { deny(); writes[key] = value },
     },
     document: {
-      addEventListener: (name, listener) => events.set(name, listener),
+      addEventListener: (name, listener, capture) => (capture ? captured : events).set(name, listener),
       querySelector: selector => {
-        if (selector === 'header a[href="/"]') return missingBrand ? null : brand
+        if (selector === 'header a' || selector === 'header a[href="/"]') return missingBrand ? null : brand
         assert.equal(selector, '[data-pk="lang-link"]')
         return missingLink ? null : link
       },
     },
     window: { addEventListener: (name, listener) => events.set(name, listener) },
   })
-  return { writes, redirects, fire: (name, event) => events.get(name)?.(event), events, brand, link, rewriteLink }
+  return { writes, redirects, historyWrites, location, setLocation, events, brand, link, rewriteLink,
+    fire(name, event = { target: link }) { captured.get(name)?.(event); events.get(name)?.(event) },
+    capture: (name, target = brand) => captured.get(name)?.({ target }),
+  }
 }
 
 test('English aliases honor explicit Korean and then the saved choice, preserving the URL', () => {
@@ -93,16 +112,57 @@ test('language link saves its hreflang after DOMContentLoaded', () => {
   assert.equal(missing.events.has('click'), false)
 })
 
-test('the English brand retains an explicit English choice and the original query', () => {
+test('brand activation uses live pins in capture before DOMContentLoaded', () => {
   const saved = { 'ws-lang': 'ko' }
   const page = visit('/?lang=en&theme=dark&x=%ED%95%9C#about', saved)
-  page.fire('DOMContentLoaded')
-  assert.equal(page.brand.href, '/?lang=en&theme=dark&x=%ED%95%9C')
+  page.capture('click', { closest: () => page.brand })
+  assert.equal(page.brand.href, '/?lang=en&theme=dark')
+  page.setLocation('/?lang=en&x=%ED%95%9C#about')
+  page.capture('auxclick')
+  assert.equal(page.brand.href, '/?lang=en')
   assert.deepEqual(visit(page.brand.href, saved).redirects, [])
-  const plain = visit('/index.html?theme=dark')
-  plain.fire('DOMContentLoaded')
-  assert.equal(plain.brand.href, '/')
-  visit('/?lang=en', {}, { missingBrand: true }).fire('DOMContentLoaded')
+  page.setLocation('/?lang=en&theme=light#publications')
+  page.capture('contextmenu')
+  assert.equal(page.brand.href, '/?lang=en&theme=light')
+  page.setLocation('/?lang=en&theme=sepia')
+  page.capture('click', { closest: () => page.link })
+  assert.equal(page.brand.href, '/?lang=en&theme=light')
+  page.capture('contextmenu')
+  assert.equal(page.brand.href, '/?lang=en')
+  page.capture('click', null)
+
+  const plain = visit('/index.html?theme=light#about')
+  plain.capture('click')
+  assert.equal(plain.brand.href, '/?theme=light')
+  visit('/?lang=en', {}, { missingBrand: true }).capture('click')
+})
+
+test('saved English clears a redundant query pin and allows later Korean storage updates', () => {
+  const pinned = '/?lang=en&theme=dark&x=%ED%95%9C#about'
+  const page = visit(pinned, { 'ws-lang': 'en' })
+  assert.deepEqual(page.historyWrites, ['/?theme=dark&x=%ED%95%9C#about'])
+  page.fire('storage', { key: 'ws-lang', newValue: 'ko' })
+  assert.deepEqual(page.redirects, ['/ko/?theme=dark&x=%ED%95%9C#about'])
+
+  for (const saved of [{}, { 'ws-lang': 'ko' }]) {
+    const newTab = visit(pinned, saved)
+    assert.deepEqual(newTab.historyWrites, [])
+    newTab.fire('storage', { key: 'ws-lang', newValue: 'ko' })
+    assert.deepEqual(newTab.redirects, [])
+  }
+
+  const restricted = visit(pinned, { 'ws-lang': 'en' }, { blockedHistory: true })
+  assert.deepEqual(restricted.historyWrites, [])
+  restricted.fire('storage', { key: 'ws-lang', newValue: 'ko' })
+  assert.deepEqual(restricted.redirects, [])
+})
+
+test('the served Korean header has an explicit English twin before scripts run', () => {
+  const html = readFileSync(new URL('../../../ko/index.html', import.meta.url), 'utf8')
+  const link = html.match(/<a[^>]*data-pk="lang-link"[^>]*>/)?.[0] ?? ''
+  assert.match(link, /data-twin="\/\?lang=en"/)
+  assert.match(link, / href="\/\?lang=en"/)
+  assert.deepEqual(visit('/?lang=en', { 'ws-lang': 'ko' }).redirects, [])
 })
 
 test('the English twin stays explicit for new tabs and after each header rewrite', () => {

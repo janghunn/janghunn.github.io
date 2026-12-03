@@ -18,6 +18,7 @@ const siteFormats = {
   '.woff2': 'font/woff2',
   '.otf': 'font/otf',
   '.png': 'image/png',
+  '.svg': 'image/svg+xml',
   '.txt': 'text/plain; charset=utf-8',
 }
 const languageLink = '[data-pk="lang-link"]'
@@ -68,7 +69,7 @@ export async function staticResponse(directory, { method, url }) {
   }
   if (pathname === '/favicon.ico') return { status: 204 }
   if (pathname === '/' || pathname === '/ko/') pathname += 'index.html'
-  if (!/^\/(?:index\.html|ko\/index\.html|(?:_astro|fonts)\/.+)$/.test(pathname) ||
+  if (!/^\/(?:index\.html|ko\/index\.html|favicon\.svg|(?:_astro|fonts)\/.+)$/.test(pathname) ||
       pathname.split('/').some(part => ['.', '..', '.git'].includes(part))) return { status: 404 }
   try {
     const requested = path.resolve(directory, '.' + pathname)
@@ -479,9 +480,68 @@ function requireState(condition, label, observed) {
   if (!condition) throw new Error(label + ': ' + JSON.stringify(observed))
 }
 
-export function missingRenderedSegments(expected, body) {
-  const text = body.replace(/\s+/g, ' ').trim()
-  return expected.filter(segment => !text.includes(segment))
+export function readRenderedRecords(records, doc = document, styleOf = element => getComputedStyle(element)) {
+  function visible(element) {
+    if (styleOf(element).visibility !== 'visible') return false
+    for (let node = element; node; node = node.parentElement) {
+      const style = styleOf(node)
+      if (style.display === 'none' || style.opacity === '0') return false
+    }
+    return true
+  }
+  return records.map(({ selector, excludeEntries }) => {
+    const matches = doc.querySelectorAll(selector)
+    if (matches.length !== 1 || !visible(matches[0])) return null
+    const element = matches[0]
+    const parts = excludeEntries ? [...element.children].filter(child => child.tagName !== 'UL') : [element]
+    const rendered = parts.filter(visible)
+    const text = rendered.map(part => part.innerText).join(' ')
+    const links = rendered.flatMap(part => [...part.querySelectorAll('a[href]')]).filter(link =>
+      visible(link) && [...link.getClientRects()].some(rect => rect.width > 0 && rect.height > 0))
+    return { text, links: links.map(link => {
+      let href = link.getAttribute('href')
+      if (link.matches('[data-pk="lang-link"]')) {
+        // SiteHeader adds a valid theme query to the served href in the browser matrix.
+        const url = new URL(href, doc.baseURI)
+        const theme = url.searchParams.get('theme')
+        if (theme === 'light' || theme === 'dark') url.searchParams.delete('theme')
+        href = url.pathname + url.search + url.hash
+      }
+      return [href, link.innerText.replace(/\s+/g, ' ').trim()]
+    }) }
+  })
+}
+
+export function renderedRecordProblems(expected, rendered) {
+  const problems = []
+  for (const [index, record] of expected.entries()) {
+    const actual = rendered[index]
+    if (!actual) {
+      problems.push(record.selector + ': missing or hidden record')
+      continue
+    }
+    let uncounted = [actual.text.replace(/\s+/g, ' ').trim()]
+    for (const [segment, count] of Object.entries(record.segments).sort(([left], [right]) => right.length - left.length)) {
+      // Count each occurrence once, including when a shorter segment repeats inside a longer one.
+      const remaining = uncounted.flatMap(text => text.split(segment))
+      const occurrences = remaining.length - uncounted.length
+      if (occurrences !== count) {
+        problems.push(`${record.selector}: text ${JSON.stringify(segment)} expected ${count}, rendered ${occurrences}`)
+      }
+      uncounted = remaining
+    }
+    const pairs = new Set(record.links.map(link => JSON.stringify(link)))
+    for (const pair of pairs) {
+      const [href, label] = JSON.parse(pair)
+      const same = link => link[0] === href && link[1] === label
+      const count = record.links.filter(same).length
+      const occurrences = actual.links.filter(same).length
+      if (occurrences !== count) {
+        problems.push(`${record.selector}: link ${href} [${label}] expected ${count}, rendered ${occurrences}`)
+      }
+    }
+  }
+  return problems
 }
 
 async function loadExpectedSegments(signal) {
@@ -495,7 +555,7 @@ async function loadExpectedSegments(signal) {
   }
 }
 
-async function matrixPage(page, url, lang, theme, width, file, segments) {
+async function matrixPage(page, url, lang, theme, width, file, records) {
   await page.navigate(url)
   const state = await page.evaluate(async () => {
     await document.fonts.ready
@@ -506,8 +566,14 @@ async function matrixPage(page, url, lang, theme, width, file, segments) {
   })
   requireState(state.lang === lang && state.theme === theme, 'Language/theme', state)
   requireState(state.innerWidth === width && state.scrollWidth <= state.innerWidth, 'Viewport/overflow', state)
-  const missing = missingRenderedSegments(segments, await page.evaluate(() => document.body.innerText))
-  requireState(missing.length === 0, 'Missing rendered text', missing)
+  const problems = renderedRecordProblems(records, await page.evaluate(readRenderedRecords, records))
+  requireState(problems.length === 0, 'Rendered CV records', problems)
+  const iconStatus = await page.evaluate(async () => {
+    const icon = document.querySelector('link[rel="icon"]')
+    if (icon?.getAttribute('href') !== '/favicon.svg') return 0
+    return (await fetch(icon.href)).status
+  })
+  requireState(iconStatus === 200, 'Favicon HTTP status', iconStatus)
   const layout = await page.evaluate(() => {
     const publication = getComputedStyle(document.querySelector('#publications li:last-child'))
     const software = getComputedStyle(document.querySelector('#software .pk-prose'))
@@ -519,13 +585,20 @@ async function matrixPage(page, url, lang, theme, width, file, segments) {
       return { top, width, height }
     })
     const matchingText = ['fontSize', 'color', 'lineHeight'].every(property => software[property] === timeline[property])
-    return { padding: publication.paddingBottom, matchingText, wrap: navStyle.flexWrap, overflow: navStyle.overflowX, links }
+    const button = document.querySelector('[data-pk="theme-toggle"]')
+    const indicator = getComputedStyle(button, '::before')
+    return { padding: publication.paddingBottom, matchingText, wrap: navStyle.flexWrap, overflow: navStyle.overflowX,
+      gap: navStyle.columnGap, links, pillWeight: getComputedStyle(button).fontWeight,
+      pressed: button.getAttribute('aria-pressed'), filled: indicator.backgroundColor !== 'rgba(0, 0, 0, 0)' }
   })
   requireState(layout.padding === '0px' && layout.matchingText, 'Publication spacing and software typography', layout)
+  requireState(layout.pillWeight === '600' && layout.pressed === String(theme === 'dark') &&
+    layout.filled === (theme === 'dark'), 'Theme indicator and pill weight', layout)
   if (width === 390) {
     const oneRow = layout.links.length > 0 && layout.links.every(({ top, width, height }) =>
       top === layout.links[0].top && width >= 44 && height >= 44)
-    requireState(layout.wrap === 'nowrap' && layout.overflow === 'auto' && oneRow, 'Narrow navigation row and link targets', layout)
+    requireState(layout.wrap === 'nowrap' && layout.overflow === 'auto' && layout.gap === '0px' && oneRow,
+      'Narrow navigation row and link targets', layout)
   }
   const contrast = auditContrast(await page.evaluate(visibleText))
   requireState(contrast.pass, 'Text contrast', contrast.failures.length ? contrast.failures : 'No visible text')
@@ -538,7 +611,7 @@ const theme = page => page.evaluate(() => document.documentElement.dataset.theme
 const put = (page, key, value) => page.evaluate((k, v) => localStorage.setItem(k, v), key, value)
 const getLanguage = page => page.evaluate(() => localStorage.getItem('ws-lang'))
 
-async function runChecks(cdp, origin, shots, version, segments) {
+async function runChecks(cdp, origin, shots, version, records) {
   let checks = 0
   const files = []
   const test = async (label, audit) => {
@@ -558,7 +631,7 @@ async function runChecks(cdp, origin, shots, version, segments) {
         const file = shots && path.join(shots, name)
         await test(name, async open => {
           const height = await matrixPage(await open(width), origin + route + '?theme=' + scheme,
-            lang, scheme, width, file, segments[lang])
+            lang, scheme, width, file, records[lang])
           if (file) files.push({ name, width, height })
         })
       }
@@ -583,6 +656,11 @@ async function runChecks(cdp, origin, shots, version, segments) {
     await clickControl(page, 'header a')
     await page.waitAt(origin + '/?lang=en&theme=dark')
     requireState(await getLanguage(page) === 'ko', 'Brand changed the saved language')
+    await clickControl(page, '[data-pk="theme-toggle"]')
+    await page.waitAt(origin + '/?lang=en')
+    await clickControl(page, 'header a')
+    await page.waitAt(origin + '/?lang=en')
+    requireState(await theme(page) === 'light', 'Brand restored a stale theme query')
 
     await page.navigate(origin + '/ko/?theme=dark#about')
     const href = () => page.evaluate(selector => document.querySelector(selector).href, languageLink)
@@ -600,8 +678,12 @@ async function runChecks(cdp, origin, shots, version, segments) {
 
     await page.navigate(origin + '/ko/')
     await clickControl(page, languageLink)
-    await page.waitAt(origin + '/?lang=en')
+    await page.waitAt(origin + '/')
     requireState(await getLanguage(page) === 'en', 'English preference missing')
+    await tab.send('Page.bringToFront')
+    await clickControl(tab, languageLink)
+    await tab.waitAt(origin + '/ko/?theme=dark#about')
+    await page.waitAt(origin + '/ko/')
   })
   await test('Legacy dark theme migration', async open => {
     const page = await open(390)
@@ -609,6 +691,25 @@ async function runChecks(cdp, origin, shots, version, segments) {
     await put(page, 'ws-theme', 'dark')
     await page.navigate(origin + '/index.html')
     requireState(await theme(page) === 'dark', 'Saved dark theme did not apply')
+  })
+  await test('System theme follows unless the URL pins it', async open => {
+    const page = await open(390)
+    const emulate = value => page.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-color-scheme', value }],
+    })
+    const pressed = () => page.evaluate(() => document.querySelector('[data-pk="theme-toggle"]').getAttribute('aria-pressed'))
+    await emulate('light')
+    await page.navigate(origin + '/')
+    requireState(await theme(page) === 'light' && await pressed() === 'false', 'Initial system light theme')
+    await emulate('dark')
+    await waitFor(async () => await theme(page) === 'dark' && await pressed() === 'true', 'followed system dark theme', cdp.signal)
+    await emulate('light')
+    await waitFor(async () => await theme(page) === 'light' && await pressed() === 'false', 'followed system light theme', cdp.signal)
+
+    await page.navigate(origin + '/?theme=light')
+    await emulate('dark')
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    requireState(await theme(page) === 'light' && await pressed() === 'false', 'System change overrode the theme query')
   })
   await test('Saved Korean syncs across tabs', async open => {
     const first = await open(390)
@@ -657,11 +758,11 @@ async function main() {
   process.on('SIGTERM', interrupt)
   let server
   try {
-    const segments = await loadExpectedSegments(abort.signal)
+    const records = await loadExpectedSegments(abort.signal)
     if (shots) await reserveShots(shots)
     server = await startStaticServer(root)
     const origin = 'http://127.0.0.1:' + server.address().port
-    const checks = await withChrome(chrome, abort.signal, (cdp, version) => runChecks(cdp, origin, shots, version, segments))
+    const checks = await withChrome(chrome, abort.signal, (cdp, version) => runChecks(cdp, origin, shots, version, records))
     console.log(`BROWSER: PASS (${checks} checks)`)
   } finally {
     if (server) await stopServer(server)

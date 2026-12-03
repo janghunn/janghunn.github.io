@@ -33,6 +33,22 @@
     location.replace((language === 'ko' ? '/ko/' : '/') + location.search + location.hash);
   }
 
+  function updateBrand(event) {
+    var target = event.target;
+    var link = target && target.closest && target.closest('a');
+    if (!link || link !== document.querySelector('header a')) return;
+    try {
+      var params = new URLSearchParams(location.search);
+      var pins = [];
+      var theme = params.get('theme');
+      if (params.get('lang') === 'en') pins.push('lang=en');
+      if (theme === 'light' || theme === 'dark') pins.push('theme=' + theme);
+      link.href = pins.length ? '/?' + pins.join('&') : '/';
+    } catch (error) {
+      // Without query parsing, keep the served home link.
+    }
+  }
+
   var path = location.pathname;
   var english = path === '/' || path === '/index.html';
   var korean = path === '/ko/' || path === '/ko/index.html';
@@ -53,20 +69,24 @@
     return;
   }
 
-  document.addEventListener('DOMContentLoaded', function () {
-    if (english && requested === 'en') {
-      var brand = document.querySelector('header a[href="/"]');
-      if (brand) brand.href = '/' + location.search;
+  if (english) {
+    if (requested === 'en' && saved('ws-lang') === 'en') {
+      try {
+        var current = new URL(location.href);
+        current.searchParams.delete('lang');
+        history.replaceState(history.state, '', current);
+      } catch (error) {
+        // Keep the explicit language if history is unavailable.
+      }
     }
+    document.addEventListener('click', updateBrand, true);
+    document.addEventListener('auxclick', updateBrand, true);
+    document.addEventListener('contextmenu', updateBrand, true);
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
     var link = document.querySelector('[data-pk="lang-link"]');
     if (!link) return;
-    if (korean) {
-      // SiteHeader rebuilds the link from data-twin on theme, hash and click events.
-      link.setAttribute('data-twin', '/?lang=en');
-      var twin = new URL(link.href, location.href);
-      twin.searchParams.set('lang', 'en');
-      link.href = twin.pathname + twin.search + twin.hash;
-    }
     link.addEventListener('click', function () {
       var language = link.getAttribute('hreflang');
       if (validLanguage(language)) save('ws-lang', language);

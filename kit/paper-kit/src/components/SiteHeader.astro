@@ -38,18 +38,32 @@ const other = lang === 'en'
 
   if (theme && language) {
     const root = document.documentElement
+    const systemTheme = matchMedia('(prefers-color-scheme: dark)')
+    const requestedTheme = () => new URLSearchParams(location.search).get('theme')
+    const validTheme = (value: string | null) => value === 'light' || value === 'dark'
+    const setTheme = (next: 'light' | 'dark') => {
+      root.dataset.theme = next
+      theme.setAttribute('aria-pressed', String(next === 'dark'))
+    }
+    function followSystemTheme({ matches }: MediaQueryListEvent) {
+      if (validTheme(requestedTheme())) return
+      let saved: string | null = null
+      try { saved = localStorage.getItem('paper-kit-theme') } catch {}
+      if (!validTheme(saved)) setTheme(matches ? 'dark' : 'light')
+    }
     function updateLanguage(link: HTMLAnchorElement) {
       const twin = new URL(link.dataset.twin!, location.href)
-      const requested = new URLSearchParams(location.search).get('theme')
-      if (requested === 'light' || requested === 'dark') twin.searchParams.set('theme', requested)
+      const requested = requestedTheme()
+      if (validTheme(requested)) twin.searchParams.set('theme', requested)
       twin.hash = location.hash
       link.href = twin.pathname + twin.search + twin.hash
     }
     theme.setAttribute('aria-pressed', String(root.dataset.theme === 'dark'))
+    systemTheme.addEventListener('change', followSystemTheme)
     theme.addEventListener('click', () => {
       const next = root.dataset.theme === 'dark' ? 'light' : 'dark'
-      root.dataset.theme = next
-      theme.setAttribute('aria-pressed', String(next === 'dark'))
+      systemTheme.removeEventListener('change', followSystemTheme)
+      setTheme(next)
       try { localStorage.setItem('paper-kit-theme', next) } catch {}
       const url = new URL(location.href)
       if (url.searchParams.has('theme')) {

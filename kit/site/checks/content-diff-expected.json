@@ -86,7 +86,7 @@
   {
     "lang": "ko",
     "kind": "link-added",
-    "href": "/",
+    "href": "/?lang=en",
     "reason": "The paper-kit language control links to the other route."
   },
   {
