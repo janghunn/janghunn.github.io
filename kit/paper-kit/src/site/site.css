@@ -1,0 +1,43 @@
+@media screen {
+  #publications li:last-child {
+    padding-bottom: 0;
+  }
+
+  #software .pk-prose {
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+}
+
+@media screen and (width < 64rem) {
+  #section-nav > ul {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  #section-nav li {
+    flex-shrink: 0;
+  }
+
+  #section-nav a {
+    min-width: var(--size-target-web);
+  }
+
+  #section-nav a:focus-visible {
+    outline-offset: calc(-1 * var(--border-selected));
+  }
+}
+
+@media print {
+  #top a[href^="http"],
+  #publications a[href^="http"],
+  #software a[href^="http"] {
+    overflow-wrap: anywhere;
+  }
+
+  #top a[href^="http"]::after,
+  #publications a[href^="http"]::after,
+  #software a[href^="http"]::after {
+    content: " (" attr(href) ")";
+  }
+}

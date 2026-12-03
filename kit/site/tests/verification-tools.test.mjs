@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, symlink, mkdir } from 'node:fs/promises'
+import { mkdtemp, rm, symlink, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { loopback, outputArgument, staticResponse, verifyPng } from '../tools/browser_check.mjs'
+import * as browser from '../tools/browser_check.mjs'
 import { compare, readRun } from '../tools/lighthouse.mjs'
 import { root } from '../vendor.mjs'
+
+const { loopback, outputArgument, staticResponse, verifyPng } = browser
+const pages = ['index.html', 'ko/index.html']
 
 test('the static server exposes the built pages and assets, with safe request handling', async t => {
   const request = (url, method = 'GET', directory = root) => staticResponse(directory, { method, url })
@@ -50,6 +53,62 @@ test('screenshot sizes and registration arguments are validated', () => {
   assert.equal(outputArgument([], '--shots', 'browser_check'), null)
   assert.equal(outputArgument(['--shots', '/tmp/안'], '--shots', 'browser_check'), '/tmp/안')
   assert.throws(() => outputArgument(['--shots', ''], '--shots', 'browser_check'), /Usage:/)
+})
+
+test('screenshot reservation creates absent parents and preserves an existing final directory', async t => {
+  const temp = await mkdtemp(join(tmpdir(), 'cv-shots-test-'))
+  t.after(() => rm(temp, { recursive: true, force: true }))
+  const folder = join(temp, '한글', 'screenshots', 'revision-2')
+  const attempts = await Promise.allSettled([browser.reserveShots(folder), browser.reserveShots(folder)])
+  assert.equal(attempts.filter(attempt => attempt.status === 'fulfilled').length, 1)
+  assert.equal(attempts.find(attempt => attempt.status === 'rejected').reason.code, 'EEXIST')
+  const marker = join(folder, 'existing.png')
+  await writeFile(marker, 'existing')
+  await assert.rejects(browser.reserveShots(folder), { code: 'EEXIST' })
+  assert.equal(await readFile(marker, 'utf8'), 'existing')
+})
+
+test('rendered comparison rejects segments absent from normalized body text', () => {
+  const expected = ['Feed-forward 3DGS', '자유 시점 렌더링', '© 2026 김장훈']
+  assert.deepEqual(browser.missingRenderedSegments(expected, 'Feed-forward\n3DGS\t© 2026 김장훈'), ['자유 시점 렌더링'])
+  assert.deepEqual(browser.missingRenderedSegments(expected, 'Feed-forward   3DGS\n자유 시점 렌더링\n© 2026 김장훈'), [])
+  assert.deepEqual(browser.missingRenderedSegments(expected, ''), expected)
+})
+
+test('both built pages print the contact, publication and software URLs with wrapping', async () => {
+  for (const page of pages) {
+    const html = await readFile(join(root, page), 'utf8')
+    assert.match(html, /@media print\s*\{\s*#top a\[href\^="http"\],\s*#publications a\[href\^="http"\],\s*#software a\[href\^="http"\]\s*\{\s*overflow-wrap: anywhere;/, page)
+    assert.match(html, /#top a\[href\^="http"\]::after,\s*#publications a\[href\^="http"\]::after,\s*#software a\[href\^="http"\]::after\s*\{\s*content: " \(" attr\(href\) "\)";/, page)
+  }
+})
+
+test('both built pages remove trailing publication padding on screen', async () => {
+  for (const page of pages) {
+    const html = await readFile(join(root, page), 'utf8')
+    assert.match(html, /@media screen\s*\{\s*#publications li:last-child\s*\{\s*padding-bottom: 0;/, page)
+  }
+})
+
+test('both built pages cap mobile navigation to a scrollable row with 44 px targets', async () => {
+  for (const page of pages) {
+    const html = await readFile(join(root, page), 'utf8')
+    assert.match(html, /@media screen and \(width < 64rem\)\s*\{\s*#section-nav > ul\s*\{\s*flex-wrap: nowrap;\s*overflow-x: auto;/, page)
+    assert.match(html, /#section-nav a\s*\{\s*min-width: var\(--size-target-web\);/, page)
+  }
+})
+
+test('both built pages give software descriptions the timeline text size and color on screen', async () => {
+  for (const page of pages) {
+    const html = await readFile(join(root, page), 'utf8')
+    assert.match(html, /@media screen\s*\{\s*#publications li:last-child\s*\{[^}]*\}\s*#software \.pk-prose\s*\{\s*font-size: var\(--text-sm\);\s*color: var\(--color-text-muted\);/, page)
+  }
+})
+
+test('the README includes dev dependencies for building and re-vendoring in production CI', async () => {
+  const readme = await readFile(join(root, 'README.md'), 'utf8')
+  const commands = readme.match(/^npm ci .+$/gm)
+  assert.deepEqual(commands, Array(2).fill('npm ci --prefix kit --include=dev'))
 })
 
 test('Lighthouse compares three actual route scores per preset with the baseline', () => {

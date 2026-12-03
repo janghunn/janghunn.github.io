@@ -26,8 +26,14 @@
   {
     "lang": "en",
     "kind": "missing",
-    "text": "© 2026 Janghun Kim · Built with web-style-classic · Lato font under the SIL Open Font License 1.1",
-    "reason": "Paper-kit replaces web-style-classic and uses Geist in place of Lato. The copyright remains."
+    "text": "Built with web-style-classic",
+    "reason": "The footer uses paper-kit."
+  },
+  {
+    "lang": "en",
+    "kind": "missing",
+    "text": "Lato font under the SIL Open Font License 1.1",
+    "reason": "The site uses Geist and includes its licence."
   },
   {
     "lang": "en",
@@ -86,8 +92,14 @@
   {
     "lang": "ko",
     "kind": "missing",
-    "text": "© 2026 김장훈 · web-style-classic으로 만듦 · Lato 글꼴은 SIL Open Font License 1.1을 따릅니다",
-    "reason": "Paper-kit replaces web-style-classic and uses Geist in place of Lato. The copyright remains."
+    "text": "web-style-classic으로 만듦",
+    "reason": "The footer uses paper-kit."
+  },
+  {
+    "lang": "ko",
+    "kind": "missing",
+    "text": "Lato 글꼴은 SIL Open Font License 1.1을 따릅니다",
+    "reason": "The site uses Geist and includes its licence."
   },
   {
     "lang": "ko",

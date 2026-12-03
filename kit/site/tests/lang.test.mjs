@@ -5,19 +5,32 @@ import vm from 'node:vm'
 
 const source = readFileSync(new URL('../../paper-kit/src/site/lang.js', import.meta.url), 'utf8')
 
-function visit(url, saved = {}, { blocked = false, hreflang, missingLink = false, query = URLSearchParams } = {}) {
+function visit(url, saved = {}, { blocked = false, hreflang, missingLink = false, missingBrand = false, query = URLSearchParams } = {}) {
   const { pathname, search, hash } = new URL(url, 'https://example.test')
   const writes = { ...saved }
   const redirects = []
   const events = new Map()
+  const attrs = new Map(Object.entries({ hreflang, 'data-twin': pathname.startsWith('/ko/') ? '/' : '/ko/' }))
   const link = {
-    getAttribute: name => { assert.equal(name, 'hreflang'); return hreflang },
+    getAttribute: name => attrs.get(name),
+    setAttribute: (name, value) => attrs.set(name, value),
     addEventListener: (name, listener) => events.set(name, listener),
   }
+  const brand = { href: '/' }
+  // SiteHeader always derives its href from data-twin and the current theme and hash.
+  function rewriteLink(current) {
+    const at = new URL(current, 'https://example.test')
+    const to = new URL(attrs.get('data-twin'), at)
+    const theme = at.searchParams.get('theme')
+    if (theme === 'light' || theme === 'dark') to.searchParams.set('theme', theme)
+    to.hash = at.hash
+    link.href = to.pathname + to.search + to.hash
+  }
+  rewriteLink(url)
   const deny = () => { if (blocked) throw new Error('storage denied') }
   vm.runInNewContext(source, {
-    URLSearchParams: query,
-    location: { pathname, search, hash, replace: to => redirects.push(to) },
+    URL, URLSearchParams: query,
+    location: { pathname, search, hash, href: new URL(url, 'https://example.test').href, replace: to => redirects.push(to) },
     localStorage: {
       getItem(key) { deny(); return Object.hasOwn(writes, key) ? writes[key] : null },
       setItem(key, value) { deny(); writes[key] = value },
@@ -25,13 +38,14 @@ function visit(url, saved = {}, { blocked = false, hreflang, missingLink = false
     document: {
       addEventListener: (name, listener) => events.set(name, listener),
       querySelector: selector => {
+        if (selector === 'header a[href="/"]') return missingBrand ? null : brand
         assert.equal(selector, '[data-pk="lang-link"]')
         return missingLink ? null : link
       },
     },
     window: { addEventListener: (name, listener) => events.set(name, listener) },
   })
-  return { writes, redirects, fire: (name, event) => events.get(name)?.(event), events }
+  return { writes, redirects, fire: (name, event) => events.get(name)?.(event), events, brand, link, rewriteLink }
 }
 
 test('English aliases honor explicit Korean and then the saved choice, preserving the URL', () => {
@@ -77,6 +91,43 @@ test('language link saves its hreflang after DOMContentLoaded', () => {
   const missing = visit('/', {}, { missingLink: true })
   missing.fire('DOMContentLoaded')
   assert.equal(missing.events.has('click'), false)
+})
+
+test('the English brand retains an explicit English choice and the original query', () => {
+  const saved = { 'ws-lang': 'ko' }
+  const page = visit('/?lang=en&theme=dark&x=%ED%95%9C#about', saved)
+  page.fire('DOMContentLoaded')
+  assert.equal(page.brand.href, '/?lang=en&theme=dark&x=%ED%95%9C')
+  assert.deepEqual(visit(page.brand.href, saved).redirects, [])
+  const plain = visit('/index.html?theme=dark')
+  plain.fire('DOMContentLoaded')
+  assert.equal(plain.brand.href, '/')
+  visit('/?lang=en', {}, { missingBrand: true }).fire('DOMContentLoaded')
+})
+
+test('the English twin stays explicit for new tabs and after each header rewrite', () => {
+  const saved = { 'ws-lang': 'ko' }
+  for (const path of ['/ko/', '/ko/index.html']) {
+    const page = visit(path + '?theme=dark#about', saved, { hreflang: 'en' })
+    page.fire('DOMContentLoaded')
+    let twin = new URL(page.link.href, 'https://example.test')
+    assert.equal(twin.searchParams.get('lang'), 'en')
+    assert.equal(twin.searchParams.get('theme'), 'dark')
+    assert.equal(twin.hash, '#about')
+    assert.deepEqual(visit(page.link.href, saved).redirects, [])
+    assert.equal(page.writes['ws-lang'], 'ko')
+    page.rewriteLink(path + '?theme=dark#software')
+    assert.equal(page.link.href, '/?lang=en&theme=dark#software')
+    page.rewriteLink(path + '#software')
+    assert.equal(page.link.href, '/?lang=en#software')
+    page.fire('click')
+    page.rewriteLink(path + '#software')
+    assert.equal(page.link.href, '/?lang=en#software')
+    assert.equal(page.writes['ws-lang'], 'en')
+  }
+  const english = visit('/?lang=en&theme=dark#about', {}, { hreflang: 'ko' })
+  english.fire('DOMContentLoaded')
+  assert.equal(english.link.href, '/ko/?theme=dark#about')
 })
 
 test('cross-tab changes redirect only for a valid other language without an explicit choice', () => {

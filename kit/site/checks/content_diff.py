@@ -1,11 +1,14 @@
 """Compare the published CV and the generated routes, using their visible HTML."""
+import argparse
 import json
+import re
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from html.parser import HTMLParser
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 CHECKS = Path(__file__).resolve().parent
 ROOT = CHECKS.parents[2]
@@ -13,6 +16,10 @@ SECTIONS = ('about', 'publications', 'software', 'experience', 'education')
 ENTRY_SECTIONS = SECTIONS[1:]
 VOID = set('area base br col embed hr img input link meta param source track wbr'.split())
 TEXT_BLOCKS = {'a', 'button', 'h1', 'h2', 'h3', 'p'}
+HIDDEN_STYLE = re.compile(
+    r'(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!\s*important\s*)?(?:;|$)',
+    re.IGNORECASE,
+)
 
 
 def normalize(text):
@@ -71,9 +78,13 @@ class Page:
         classes = (attrs.get('class') or '').split()
         if node.tag in {'head', 'script', 'style', 'template', 'noscript'}:
             return False
-        if self.published and 'data-ko-only' in attrs:
-            return self.lang == 'ko'
-        return 'hidden' not in attrs and ('sr-only' not in classes or 'focus:not-sr-only' in classes)
+        ko_only = self.published and 'data-ko-only' in attrs
+        if (ko_only and self.lang != 'ko') or (not ko_only and 'hidden' in attrs):
+            return False
+        return (attrs.get('aria-hidden') != 'true'
+                and not HIDDEN_STYLE.search(attrs.get('style') or '')
+                and not {'hidden', 'invisible'}.intersection(classes)
+                and ('sr-only' not in classes or 'focus:not-sr-only' in classes))
 
     def walk(self, node, excluded=frozenset(), visible_only=True):
         if node not in excluded and (not visible_only or self.visible(node)):
@@ -196,10 +207,15 @@ def consume(segment, available):
     return False
 
 
-def unmatched(segments, other, joined_timeline=False):
+def unmatched(segments, other, *, split=False, joined_timeline=False):
     available = list(other)
     for segment in sorted(segments, key=len, reverse=True):
         if consume(segment, available):
+            continue
+        if split and ' · ' in segment:
+            for part in segment.split(' · '):
+                if not consume(part, available):
+                    yield part
             continue
         if joined_timeline:
             date, separator, detail = segment.partition(' · ')
@@ -224,9 +240,11 @@ def compare(published, generated, lang):
             problems.append(f'{lang} #{section}: expected heading {old_headings[section]!r}, got {new_headings.get(section)!r}')
         for index, (before, after) in enumerate(zip(old_records, new_records)):
             at = f'{section}[{index}]'
-            differences.extend((lang, 'missing', text, at, '') for text in unmatched(before.text, after.text))
+            differences.extend((lang, 'missing', text, at, '')
+                               for text in unmatched(before.text, after.text, split=True))
             joined = section in {'experience', 'education'} and index > 0
-            differences.extend((lang, 'added', text, at, '') for text in unmatched(after.text, before.text, joined))
+            differences.extend((lang, 'added', text, at, '')
+                               for text in unmatched(after.text, before.text, joined_timeline=joined))
             matcher = SequenceMatcher(a=before.links, b=after.links, autojunk=False)
             for operation, start, end, new_start, new_end in matcher.get_opcodes():
                 if operation != 'equal':
@@ -261,12 +279,33 @@ def reconcile(differences, expected):
     return explained, problems
 
 
+def write_segments(destination, generated):
+    segments = {}
+    for lang, html in generated.items():
+        page = Page(html, lang)
+        segments[lang] = list(page.segments(page.document, frozenset()))
+    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=destination.parent, delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            json.dump(segments, file, ensure_ascii=False, indent=2)
+            file.write('\n')
+            file.close()
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--segments', type=Path, help='write expected rendered text segments to this JSON file')
+    options = parser.parse_args()
     published = (CHECKS / 'published-9b8d1a8.html.fixture').read_text(encoding='utf-8')
     expected = json.loads((CHECKS / 'content-diff-expected.json').read_text(encoding='utf-8'))
+    generated = {lang: (ROOT / file).read_text(encoding='utf-8')
+                 for lang, file in [('en', 'index.html'), ('ko', 'ko/index.html')]}
     differences, problems = [], []
-    for lang, file in [('en', 'index.html'), ('ko', 'ko/index.html')]:
-        found, errors = compare(published, (ROOT / file).read_text(encoding='utf-8'), lang)
+    for lang, html in generated.items():
+        found, errors = compare(published, html, lang)
         differences.extend(found)
         problems.extend(errors)
     explained, unexpected = reconcile(differences, expected)
@@ -275,6 +314,8 @@ def main():
         print(difference)
     for problem in problems:
         print(problem, file=sys.stderr)
+    if options.segments and not problems:
+        write_segments(options.segments, generated)
     print(f'CONTENT-DIFF: {"FAIL" if problems else "PASS"} ({len(explained)} explained)')
     return int(bool(problems))
 

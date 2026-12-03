@@ -54,8 +54,20 @@
   }
 
   document.addEventListener('DOMContentLoaded', function () {
+    if (english && requested === 'en') {
+      var brand = document.querySelector('header a[href="/"]');
+      if (brand) brand.href = '/' + location.search;
+    }
     var link = document.querySelector('[data-pk="lang-link"]');
-    if (link) link.addEventListener('click', function () {
+    if (!link) return;
+    if (korean) {
+      // SiteHeader rebuilds the link from data-twin on theme, hash and click events.
+      link.setAttribute('data-twin', '/?lang=en');
+      var twin = new URL(link.href, location.href);
+      twin.searchParams.set('lang', 'en');
+      link.href = twin.pathname + twin.search + twin.hash;
+    }
+    link.addEventListener('click', function () {
       var language = link.getAttribute('hreflang');
       if (validLanguage(language)) save('ws-lang', language);
     });

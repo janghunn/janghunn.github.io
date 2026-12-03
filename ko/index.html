@@ -54,8 +54,20 @@
   }
 
   document.addEventListener('DOMContentLoaded', function () {
+    if (english && requested === 'en') {
+      var brand = document.querySelector('header a[href="/"]');
+      if (brand) brand.href = '/' + location.search;
+    }
     var link = document.querySelector('[data-pk="lang-link"]');
-    if (link) link.addEventListener('click', function () {
+    if (!link) return;
+    if (korean) {
+      // SiteHeader rebuilds the link from data-twin on theme, hash and click events.
+      link.setAttribute('data-twin', '/?lang=en');
+      var twin = new URL(link.href, location.href);
+      twin.searchParams.set('lang', 'en');
+      link.href = twin.pathname + twin.search + twin.hash;
+    }
+    link.addEventListener('click', function () {
       var language = link.getAttribute('hreflang');
       if (validLanguage(language)) save('ws-lang', language);
     });
@@ -66,7 +78,50 @@
         event.newValue === (english ? 'ko' : 'en')) move(event.newValue);
   });
 })();
-</script><script>
+</script><style>@media screen {
+  #publications li:last-child {
+    padding-bottom: 0;
+  }
+
+  #software .pk-prose {
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+}
+
+@media screen and (width < 64rem) {
+  #section-nav > ul {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  #section-nav li {
+    flex-shrink: 0;
+  }
+
+  #section-nav a {
+    min-width: var(--size-target-web);
+  }
+
+  #section-nav a:focus-visible {
+    outline-offset: calc(-1 * var(--border-selected));
+  }
+}
+
+@media print {
+  #top a[href^="http"],
+  #publications a[href^="http"],
+  #software a[href^="http"] {
+    overflow-wrap: anywhere;
+  }
+
+  #top a[href^="http"]::after,
+  #publications a[href^="http"]::after,
+  #software a[href^="http"]::after {
+    content: " (" attr(href) ")";
+  }
+}
+</style><script>
       const requested = new URLSearchParams(location.search).get('theme')
       let saved
       try { saved = localStorage.getItem('paper-kit-theme') } catch {}

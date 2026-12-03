@@ -2,7 +2,9 @@
 import CvPage from '../../components/cv/CvPage.astro'
 import { content } from '../../lib/content'
 import langScript from '../../site/lang.js?raw'
+import siteCss from '../../site/site.css?raw'
 ---
 <CvPage lang="ko" cv={content.cv.ko} route="/" mainId="main">
   <script is:inline slot="head" set:html={langScript} />
+  <style is:inline slot="head" set:html={siteCss} />
 </CvPage>

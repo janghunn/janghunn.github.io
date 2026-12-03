@@ -22,6 +22,11 @@ const siteFormats = {
 }
 const languageLink = '[data-pk="lang-link"]'
 
+export async function reserveShots(directory) {
+  await mkdir(path.dirname(directory), { recursive: true })
+  await mkdir(directory)
+}
+
 export function outputArgument(args, flag, tool) {
   if (!args.length) return null
   if (args.length === 2 && args[0] === flag && args[1] && !args[1].startsWith('--')) return path.resolve(args[1])
@@ -439,14 +444,14 @@ async function withPages(cdp, audit) {
   }
 }
 
-async function clickLanguage({ evaluate, send }) {
+async function clickControl({ evaluate, send }, selector) {
   const { x, y } = await evaluate(selector => {
-    const link = document.querySelector(selector)
-    if (!link) throw new Error('Language link missing')
-    link.scrollIntoView({ block: 'center' })
-    const rect = link.getBoundingClientRect()
+    const control = document.querySelector(selector)
+    if (!control) throw new Error('Click target missing: ' + selector)
+    control.scrollIntoView({ block: 'center' })
+    const rect = control.getBoundingClientRect()
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
-  }, languageLink)
+  }, selector)
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
 }
@@ -474,7 +479,23 @@ function requireState(condition, label, observed) {
   if (!condition) throw new Error(label + ': ' + JSON.stringify(observed))
 }
 
-async function matrixPage(page, url, lang, theme, width, file) {
+export function missingRenderedSegments(expected, body) {
+  const text = body.replace(/\s+/g, ' ').trim()
+  return expected.filter(segment => !text.includes(segment))
+}
+
+async function loadExpectedSegments(signal) {
+  const directory = await mkdtemp(path.join(tmpdir(), 'cv-segments-'))
+  try {
+    const file = path.join(directory, 'segments.json')
+    await exec('python3', ['-B', 'kit/site/checks/content_diff.py', '--segments', file], { cwd: root, signal })
+    return JSON.parse(await readFile(file, 'utf8'))
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+async function matrixPage(page, url, lang, theme, width, file, segments) {
   await page.navigate(url)
   const state = await page.evaluate(async () => {
     await document.fonts.ready
@@ -485,6 +506,27 @@ async function matrixPage(page, url, lang, theme, width, file) {
   })
   requireState(state.lang === lang && state.theme === theme, 'Language/theme', state)
   requireState(state.innerWidth === width && state.scrollWidth <= state.innerWidth, 'Viewport/overflow', state)
+  const missing = missingRenderedSegments(segments, await page.evaluate(() => document.body.innerText))
+  requireState(missing.length === 0, 'Missing rendered text', missing)
+  const layout = await page.evaluate(() => {
+    const publication = getComputedStyle(document.querySelector('#publications li:last-child'))
+    const software = getComputedStyle(document.querySelector('#software .pk-prose'))
+    const timeline = getComputedStyle(document.querySelector('#experience li > p'))
+    const nav = document.querySelector('#section-nav > ul')
+    const navStyle = getComputedStyle(nav)
+    const links = [...nav.querySelectorAll('a')].map(link => {
+      const { top, width, height } = link.getBoundingClientRect()
+      return { top, width, height }
+    })
+    const matchingText = ['fontSize', 'color', 'lineHeight'].every(property => software[property] === timeline[property])
+    return { padding: publication.paddingBottom, matchingText, wrap: navStyle.flexWrap, overflow: navStyle.overflowX, links }
+  })
+  requireState(layout.padding === '0px' && layout.matchingText, 'Publication spacing and software typography', layout)
+  if (width === 390) {
+    const oneRow = layout.links.length > 0 && layout.links.every(({ top, width, height }) =>
+      top === layout.links[0].top && width >= 44 && height >= 44)
+    requireState(layout.wrap === 'nowrap' && layout.overflow === 'auto' && oneRow, 'Narrow navigation row and link targets', layout)
+  }
   const contrast = auditContrast(await page.evaluate(visibleText))
   requireState(contrast.pass, 'Text contrast', contrast.failures.length ? contrast.failures : 'No visible text')
   const fonts = await paperFonts(page)
@@ -496,7 +538,7 @@ const theme = page => page.evaluate(() => document.documentElement.dataset.theme
 const put = (page, key, value) => page.evaluate((k, v) => localStorage.setItem(k, v), key, value)
 const getLanguage = page => page.evaluate(() => localStorage.getItem('ws-lang'))
 
-async function runChecks(cdp, origin, shots, version) {
+async function runChecks(cdp, origin, shots, version, segments) {
   let checks = 0
   const files = []
   const test = async (label, audit) => {
@@ -515,7 +557,8 @@ async function runChecks(cdp, origin, shots, version) {
         const name = `${lang}-${scheme}-${width}.png`
         const file = shots && path.join(shots, name)
         await test(name, async open => {
-          const height = await matrixPage(await open(width), origin + route + '?theme=' + scheme, lang, scheme, width, file)
+          const height = await matrixPage(await open(width), origin + route + '?theme=' + scheme,
+            lang, scheme, width, file, segments[lang])
           if (file) files.push({ name, width, height })
         })
       }
@@ -531,15 +574,33 @@ async function runChecks(cdp, origin, shots, version) {
   await visit('Explicit Korean keeps dark theme and fragment', '/?lang=ko&theme=dark#publications',
     '/ko/?lang=ko&theme=dark#publications', async page => requireState(await theme(page) === 'dark', 'Expected dark theme'))
   await visit('Explicit English on Korean route', '/ko/?lang=en', '/?lang=en')
-  await test('Saved Korean, explicit English and language link', async open => {
+  await test('Saved Korean, explicit English, brand and language link', async open => {
     const page = await open(390)
     await page.navigate(origin + '/ko/')
     await put(page, 'ws-lang', 'ko')
     await page.navigate(origin + '/', origin + '/ko/')
-    await page.navigate(origin + '/?lang=en')
+    await page.navigate(origin + '/?lang=en&theme=dark#about')
+    await clickControl(page, 'header a')
+    await page.waitAt(origin + '/?lang=en&theme=dark')
+    requireState(await getLanguage(page) === 'ko', 'Brand changed the saved language')
+
+    await page.navigate(origin + '/ko/?theme=dark#about')
+    const href = () => page.evaluate(selector => document.querySelector(selector).href, languageLink)
+    const twin = new URL(await href())
+    requireState(twin.pathname === '/' && twin.searchParams.get('lang') === 'en' &&
+      twin.searchParams.get('theme') === 'dark' && twin.hash === '#about', 'English twin link', twin.href)
+    const tab = await open(390)
+    await tab.navigate(twin.href)
+    requireState(await getLanguage(tab) === 'ko', 'Opening the English href changed the saved language')
+    await page.send('Page.bringToFront')
+    await page.navigate(origin + '/ko/?theme=dark#software')
+    await waitFor(async () => await href() === origin + '/?lang=en&theme=dark#software', 'English twin after hashchange', cdp.signal)
+    await clickControl(page, '[data-pk="theme-toggle"]')
+    requireState(await href() === origin + '/?lang=en#software', 'English twin after theme change')
+
     await page.navigate(origin + '/ko/')
-    await clickLanguage(page)
-    await page.waitAt(origin + '/')
+    await clickControl(page, languageLink)
+    await page.waitAt(origin + '/?lang=en')
     requireState(await getLanguage(page) === 'en', 'English preference missing')
   })
   await test('Legacy dark theme migration', async open => {
@@ -554,7 +615,7 @@ async function runChecks(cdp, origin, shots, version) {
     await first.navigate(origin + '/')
     const second = await open(390)
     await second.navigate(origin + '/')
-    await clickLanguage(second)
+    await clickControl(second, languageLink)
     await second.waitAt(origin + '/ko/')
     await first.waitAt(origin + '/ko/')
     requireState(await getLanguage(second) === 'ko', 'Korean preference missing')
@@ -596,10 +657,11 @@ async function main() {
   process.on('SIGTERM', interrupt)
   let server
   try {
-    if (shots) await mkdir(shots)
+    const segments = await loadExpectedSegments(abort.signal)
+    if (shots) await reserveShots(shots)
     server = await startStaticServer(root)
     const origin = 'http://127.0.0.1:' + server.address().port
-    const checks = await withChrome(chrome, abort.signal, (cdp, version) => runChecks(cdp, origin, shots, version))
+    const checks = await withChrome(chrome, abort.signal, (cdp, version) => runChecks(cdp, origin, shots, version, segments))
     console.log(`BROWSER: PASS (${checks} checks)`)
   } finally {
     if (server) await stopServer(server)

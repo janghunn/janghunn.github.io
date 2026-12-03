@@ -1,6 +1,8 @@
 import importlib.util
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -67,6 +69,53 @@ class ContentDiffTests(unittest.TestCase):
     def test_hidden_fact_fails_in_korean(self):
         modified = self.replace(self.ko, '자유 시점 렌더링</li>', '<span hidden>자유 시점 렌더링</span></li>')
         self.assertIn('ko about[0] missing: 자유 시점 렌더링', self.compare(ko=modified))
+
+    def test_allowlist_cannot_mask_missing_copyright(self):
+        en = self.replace(self.en, '<p>© 2026 Janghun Kim</p>', '')
+        ko = self.replace(self.ko, '<p>© 2026 김장훈</p>', '')
+        problems = self.compare(en=en, ko=ko)
+        self.assertIn('en footer[0] missing: © 2026 Janghun Kim', problems)
+        self.assertIn('ko footer[0] missing: © 2026 김장훈', problems)
+
+    def test_static_gate_rejects_facts_hidden_by_styles_classes_or_aria(self):
+        fact = 'Feed-forward 3DGS'
+        for attr in ('style="display:none"', 'style="color: red; VISIBILITY : hidden !important"',
+                     'class="hidden"', 'class="invisible"', 'class="sr-only"', 'aria-hidden="true"'):
+            with self.subTest(attr=attr):
+                hidden = self.replace(self.en, fact + '</li>', f'<span {attr}>{fact}</span></li>')
+                self.assertIn('en about[0] missing: ' + fact, self.compare(en=hidden))
+        for variant in ('md:hidden', 'sr-only focus:not-sr-only'):
+            with self.subTest(variant=variant):
+                page = self.replace(self.en, fact + '</li>', f'<span class="{variant}">{fact}</span></li>')
+                self.assertEqual(self.compare(en=page), [])
+
+    def test_segments_export_contains_page_text_without_accessibility_labels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / 'segments.json'
+            subprocess.run([sys.executable, '-B', str(SCRIPT), '--segments', str(destination)],
+                           check=True, capture_output=True)
+            segments = json.loads(destination.read_text(encoding='utf-8'))
+        self.assertEqual(set(segments), {'en', 'ko'})
+        self.assertIn('© 2026 Janghun Kim', segments['en'])
+        self.assertIn('© 2026 김장훈', segments['ko'])
+        self.assertIn('Feed-forward 3DGS', segments['en'])
+        self.assertIn('자유 시점 렌더링', segments['ko'])
+        self.assertNotIn('Research interests', segments['en'])
+        self.assertNotIn('연구 관심사', segments['ko'])
+
+    def test_segments_export_removes_temporary_file_on_publish_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            destination = parent / 'segments.json'
+            destination.mkdir()
+            marker = destination / 'keep.txt'
+            marker.write_text('existing', encoding='utf-8')
+            failed = subprocess.run([sys.executable, '-B', str(SCRIPT), '--segments', str(destination)],
+                                    capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 1, failed.stderr)
+            self.assertIn('CONTENT-DIFF: FAIL', failed.stderr)
+            self.assertEqual(set(parent.iterdir()), {destination})
+            self.assertEqual(marker.read_text(encoding='utf-8'), 'existing')
 
     def test_new_duplicate_fact_fails(self):
         modified = self.replace(self.en, 'Feed-forward 3DGS</li>', 'Feed-forward 3DGS</li><li>Feed-forward 3DGS</li>')

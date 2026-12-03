@@ -7,7 +7,7 @@ The English CV is at `/` and the Korean CV is at `/ko/`. The site uses paper-kit
 Use Linux, Node.js 22.19 or newer, npm, Git and `flock`. Installing the pinned dependencies from a clean clone requires access to the npm registry.
 
 ```sh
-npm ci --prefix kit
+npm ci --prefix kit --include=dev
 node kit/site/build.mjs
 ```
 
@@ -42,7 +42,7 @@ Use a studio commit that includes the CV template changes and then rebuild the s
 ```sh
 node kit/site/vendor.mjs update --studio /path/to/web-style-studio --commit <sha>
 node kit/site/vendor.mjs check --studio /path/to/web-style-studio
-npm ci --prefix kit
+npm ci --prefix kit --include=dev
 node kit/site/build.mjs
 ```
 
@@ -50,13 +50,13 @@ node kit/site/build.mjs
 
 ## Language and theme
 
-A visit to `/?lang=ko` or to `/` with a saved Korean preference takes the visitor to `/ko/`. The Korean route takes precedence over the saved preference on a direct visit. An explicit `?lang=en` returns to English. Redirects preserve the query and fragment. The language link saves the visitor’s choice in `ws-lang`, and tabs without an explicit language query follow changes to that preference. With JavaScript disabled, each route displays its own language.
+A visit to `/?lang=ko` or to `/` with a saved Korean preference takes the visitor to `/ko/`. The Korean route takes precedence over the saved preference on a direct visit. An explicit `?lang=en` returns to English. The English link includes that query so it works when opened in a new tab, and the English brand link preserves an explicit English query. Redirects preserve the query and fragment. The language link saves the visitor’s choice in `ws-lang`, and tabs without an explicit language query follow changes to that preference. With JavaScript disabled, each route displays its own language.
 
 The site migrates a saved light or dark choice from `ws-theme` when `paper-kit-theme` is unset. The template applies an explicit `?theme=` first. Theme changes apply in the current tab.
 
 ## Template differences
 
-- The header brand links to the home route for its language. The header has a text-labelled theme button, a language link, and section links that wrap on small screens.
+- The header brand links to the home route for its language. The header has a text-labelled theme button, a language link, and a scrollable row of section links on small screens.
 - The masthead separates the name and affiliation. Timeline entries place the title first and join the date and first detail line. The existing section IDs, `#main` skip target and `#section-nav` remain.
 - Each route carries its localized title and description in the HTML. The favicon was removed.
 - The footer keeps the copyright and shows the S-Core Dream notice in both languages. It links to the two local font licences. The web-style-classic attribution and Lato licence line have been removed.
