@@ -1,0 +1,142 @@
+[
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "Dark theme",
+    "reason": "The paper-kit theme button has a visible text label."
+  },
+  {
+    "lang": "en",
+    "kind": "link-missing",
+    "href": "#top",
+    "reason": "The paper-kit brand links to the homepage for this language."
+  },
+  {
+    "lang": "en",
+    "kind": "link-added",
+    "href": "/",
+    "reason": "The paper-kit brand links to the homepage for this language."
+  },
+  {
+    "lang": "en",
+    "kind": "link-added",
+    "href": "/ko/",
+    "reason": "The paper-kit language control links to the other route."
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "Researcher · Feed-forward 3DGS, real-time and free-viewpoint rendering",
+    "reason": "Role line requested by the user (T406, directive 20261204#1), built from the published ETRI role and About tags",
+    "at": "top[0]"
+  },
+  {
+    "lang": "en",
+    "kind": "missing",
+    "text": "Built with web-style-classic",
+    "reason": "The footer uses paper-kit."
+  },
+  {
+    "lang": "en",
+    "kind": "missing",
+    "text": "Lato font under the SIL Open Font License 1.1",
+    "reason": "The site uses Geist and includes its licence."
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "이 페이지에는 에스코어가 제공한 에스코어 드림 폰트가 적용되어 있습니다.",
+    "reason": "The paper-kit footer shows the required S-Core Dream notice on both routes."
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "Font licences · S-Core Dream",
+    "reason": "The paper-kit footer links to the local font licences."
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "Geist OFL",
+    "reason": "The paper-kit footer links to the local font licences."
+  },
+  {
+    "lang": "en",
+    "kind": "link-added",
+    "href": "/fonts/LICENSE-S-Core-Dream.txt",
+    "reason": "The paper-kit footer links to the local font licences."
+  },
+  {
+    "lang": "en",
+    "kind": "link-added",
+    "href": "/fonts/OFL-Geist.txt",
+    "reason": "The paper-kit footer links to the local font licences."
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "어두운 테마",
+    "reason": "The paper-kit theme button has a visible text label."
+  },
+  {
+    "lang": "ko",
+    "kind": "link-missing",
+    "href": "#top",
+    "reason": "The paper-kit brand links to the homepage for this language."
+  },
+  {
+    "lang": "ko",
+    "kind": "link-added",
+    "href": "/ko/",
+    "reason": "The paper-kit brand links to the homepage for this language."
+  },
+  {
+    "lang": "ko",
+    "kind": "link-added",
+    "href": "/?lang=en",
+    "reason": "The paper-kit language control links to the other route."
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "연구원 · Feed-forward 3DGS, 실시간·자유 시점 렌더링",
+    "reason": "Role line requested by the user (T406, directive 20261204#1), built from the published ETRI role and About tags",
+    "at": "top[0]"
+  },
+  {
+    "lang": "ko",
+    "kind": "missing",
+    "text": "web-style-classic으로 만듦",
+    "reason": "The footer uses paper-kit."
+  },
+  {
+    "lang": "ko",
+    "kind": "missing",
+    "text": "Lato 글꼴은 SIL Open Font License 1.1을 따릅니다",
+    "reason": "The site uses Geist and includes its licence."
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "글꼴 라이선스 · S-Core Dream",
+    "reason": "The paper-kit footer links to the local font licences."
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "Geist OFL",
+    "reason": "The paper-kit footer links to the local font licences."
+  },
+  {
+    "lang": "ko",
+    "kind": "link-added",
+    "href": "/fonts/LICENSE-S-Core-Dream.txt",
+    "reason": "The paper-kit footer links to the local font licences."
+  },
+  {
+    "lang": "ko",
+    "kind": "link-added",
+    "href": "/fonts/OFL-Geist.txt",
+    "reason": "The paper-kit footer links to the local font licences."
+  }
+]

@@ -1,0 +1,172 @@
+{
+  "person": {
+    "id": "janghun-kim",
+    "name": "김장훈"
+  },
+  "headline": "연구원 · Feed-forward 3DGS, 실시간·자유 시점 렌더링",
+  "affiliation": "한국전자통신연구원 (ETRI)",
+  "location": "대한민국 대전",
+  "description": "김장훈: 논문, 경력, 학력.",
+  "bio": "평범하게 사는 것이 꿈인 사람입니다.. (물론 그러지못하고 있는 것 같지만 추구미는 맞아요..)",
+  "about": {
+    "label": "연구 관심사",
+    "tags": [
+      "Feed-forward 3DGS",
+      "실시간 렌더링",
+      "자유 시점 렌더링",
+      "다중 시점 렌더링"
+    ]
+  },
+  "links": [
+    {
+      "label": "이메일",
+      "href": "mailto:janghun@etri.re.kr"
+    },
+    {
+      "label": "GitHub",
+      "href": "https://github.com/janghunn"
+    },
+    {
+      "label": "ORCID",
+      "href": "https://orcid.org/0000-0003-2087-2191"
+    },
+    {
+      "label": "DBLP",
+      "href": "https://dblp.org/pid/354/3275.html"
+    }
+  ],
+  "sections": [
+    "about",
+    "publications",
+    "software",
+    "experience",
+    "education"
+  ],
+  "publicationsNote": "최신순 · 내 이름은 굵게",
+  "publications": [
+    {
+      "id": "pavesplat",
+      "venueTag": "ACCV 2026",
+      "title": "PaveSplat: Resolution-Robust Feed-Forward Gaussian Splatting with Residually Corrected Surface-Aligned Covariances",
+      "titleLang": "en",
+      "authors": [
+        {
+          "id": "janghun-kim",
+          "name": "Janghun Kim"
+        },
+        {
+          "id": "hyun-cheol-kim",
+          "name": "Hyun-Cheol Kim"
+        },
+        {
+          "id": "eunbin-an",
+          "name": "Eunbin An"
+        },
+        {
+          "id": "myeonghun-oh",
+          "name": "Myeonghun Oh"
+        },
+        {
+          "id": "hyon-gon-choo",
+          "name": "Hyon-Gon Choo"
+        }
+      ],
+      "venue": "아시아 컴퓨터 비전 학회 (ACCV), 2026 · 게재 승인",
+      "links": [
+        {
+          "label": "논문",
+          "href": "https://arxiv.org/abs/2611.26045"
+        },
+        {
+          "label": "프로젝트",
+          "href": "https://janghunn.github.io/pavesplat/"
+        },
+        {
+          "label": "코드",
+          "href": "https://github.com/janghunn/pavesplat"
+        },
+        {
+          "label": "모델 가중치",
+          "href": "https://huggingface.co/janghunn/pavesplat"
+        }
+      ]
+    },
+    {
+      "id": "pvhv",
+      "venueTag": "TOG 2023",
+      "title": "Potentially Visible Hidden-Volume Rendering for Multi-View Warping",
+      "titleLang": "en",
+      "authors": [
+        {
+          "id": "janghun-kim",
+          "name": "Janghun Kim"
+        },
+        {
+          "id": "sungkil-lee",
+          "name": "Sungkil Lee"
+        }
+      ],
+      "venue": "ACM Transactions on Graphics 42(4), 논문 번호 86, 2023",
+      "links": [
+        {
+          "label": "논문",
+          "href": "https://doi.org/10.1145/3592108"
+        },
+        {
+          "label": "프로젝트",
+          "href": "https://janghunn.github.io/pvhv/"
+        },
+        {
+          "label": "코드 (재구현)",
+          "href": "https://github.com/janghunn/pvhv"
+        }
+      ]
+    }
+  ],
+  "software": [
+    {
+      "tag": "소프트웨어",
+      "title": "cc-orchestra",
+      "titleLang": "en",
+      "description": "코드 작업을 위한 멀티 에이전트 하네스. 코드 작업 요청을 작업 단위로 나누고, 계획·구현·검증에 Claude Code와 Codex CLI를 연결합니다.",
+      "links": [
+        {
+          "label": "프로젝트",
+          "href": "https://janghunn.github.io/cc-orchestra-site/"
+        }
+      ]
+    }
+  ],
+  "experience": [
+    {
+      "date": "2026.02 – 현재",
+      "title": "한국전자통신연구원 (ETRI)",
+      "detail": "공간미디어플랫폼연구실 · 연구원",
+      "details": [
+        "실시간 동적 공간 영상 생성과 자유 시점 렌더링 연구·개발 (실시간 end-to-end 목표)",
+        "대전"
+      ]
+    },
+    {
+      "date": "2024.08 – 2026.01",
+      "title": "한국과학기술정보연구원 (KISTI)",
+      "detail": "오픈XR플랫폼융합연구단 · 기술원",
+      "details": [
+        "Unity 기반 XR 다기종 디바이스 지원 (OpenXR, Meta, XREAL, Apple Vision, Vive 등)",
+        "대전"
+      ]
+    }
+  ],
+  "education": [
+    {
+      "date": "2022.09 – 2024.08",
+      "title": "석사, 소프트웨어학과",
+      "detail": "성균관대학교"
+    },
+    {
+      "date": "2017.03 – 2022.08",
+      "title": "학사, 소프트웨어학과",
+      "detail": "성균관대학교"
+    }
+  ]
+}

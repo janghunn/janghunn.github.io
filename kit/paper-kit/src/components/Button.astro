@@ -1,0 +1,8 @@
+---
+interface Props {
+  href: string
+  primary?: boolean
+}
+const { href, primary = false } = Astro.props
+---
+<a {href} class:list={['pk-pill', { 'pk-primary': primary }]}><slot /></a>

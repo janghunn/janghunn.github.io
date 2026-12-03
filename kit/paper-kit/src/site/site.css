@@ -1,0 +1,50 @@
+@media screen {
+  #publications li:last-child {
+    padding-bottom: 0;
+  }
+
+  #software .pk-prose {
+    font-size: var(--text-sm);
+    color: var(--color-text-muted);
+  }
+
+  .pk-pill {
+    font-weight: var(--font-weight-semibold);
+  }
+}
+
+@media screen and (width < 64rem) {
+  header > .pk-frame {
+    row-gap: var(--spacing-1);
+  }
+
+  #section-nav > ul {
+    gap: var(--spacing-1) var(--spacing-2);
+  }
+
+  #section-nav a {
+    min-width: var(--size-target-web);
+    justify-content: center;
+    padding-inline: var(--spacing-3);
+  }
+
+  #section-nav a:focus-visible {
+    outline-offset: calc(-1 * var(--border-selected));
+  }
+}
+
+/* The head script uses the light palette for print and restores the screen theme afterward.
+   With JavaScript disabled, print uses the page's current palette. */
+@media print {
+  #top a[href^="http"],
+  #publications a[href^="http"],
+  #software a[href^="http"] {
+    overflow-wrap: anywhere;
+  }
+
+  #top a[href^="http"]::after,
+  #publications a[href^="http"]::after,
+  #software a[href^="http"]::after {
+    content: " (" attr(href) ")";
+  }
+}

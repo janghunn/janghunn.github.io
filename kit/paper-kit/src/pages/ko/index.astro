@@ -1,0 +1,11 @@
+---
+import CvPage from '../../components/cv/CvPage.astro'
+import { content } from '../../lib/content'
+import langScript from '../../site/lang.js?raw'
+import siteCss from '../../site/site.css?raw'
+---
+<CvPage lang="ko" cv={content.cv.ko} route="/" mainId="main" twin="/?lang=en">
+  <script is:inline slot="head" set:html={langScript} />
+  <style is:inline slot="head" set:html={siteCss} />
+  <link slot="head" rel="icon" href="/favicon.svg" type="image/svg+xml" />
+</CvPage>
