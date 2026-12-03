@@ -1,0 +1,5 @@
+{
+  "source": "web-style-studio README @ f09c0bd, CV baseline 9b8d1a8",
+  "mobile": { "performance": 100, "accessibility": 100 },
+  "desktop": { "performance": 100, "accessibility": 100 }
+}

@@ -1,0 +1,8 @@
+---
+import CvPage from '../components/cv/CvPage.astro'
+import { content } from '../lib/content'
+import langScript from '../site/lang.js?raw'
+---
+<CvPage lang="en" cv={content.cv.en} route="/" mainId="main">
+  <script is:inline slot="head" set:html={langScript} />
+</CvPage>

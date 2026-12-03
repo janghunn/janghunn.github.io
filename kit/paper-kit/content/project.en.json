@@ -1,0 +1,174 @@
+{
+  "title": "Gaussian Splat Rendering from Pavilion Surface Samples",
+  "venue": "Fictional Visual Computing Workshop 2026",
+  "authors": [
+    {
+      "id": "mira-seo",
+      "name": "Mira Seo",
+      "mark": 1
+    },
+    {
+      "id": "noel-han",
+      "name": "Noel Han",
+      "mark": 1
+    }
+  ],
+  "affiliation": {
+    "mark": 1,
+    "name": "Moru Visual Computing Lab (fictional)"
+  },
+  "links": [
+    {
+      "label": "Paper",
+      "href": "https://example.org/paper"
+    },
+    {
+      "label": "arXiv",
+      "href": "https://example.org/preprint"
+    },
+    {
+      "label": "Code",
+      "href": "https://example.org/code"
+    },
+    {
+      "label": "Video",
+      "href": "#videos"
+    },
+    {
+      "label": "BibTeX",
+      "href": "#bibtex"
+    }
+  ],
+  "teaser": {
+    "src": "/media/teaser-800.webp",
+    "large": "/media/teaser-1600.webp",
+    "width": 800,
+    "height": 450,
+    "alt": "Pavilion assembled from contrasting columns and crossbeams",
+    "caption": "A synthetic pavilion assembled from Gaussian splats."
+  },
+  "tldr": {
+    "description": "We place samples along the pavilion’s columns and beams and compare edge detail across views.",
+    "stats": [
+      {
+        "value": 12000,
+        "unit": "splats",
+        "label": "Scene size"
+      },
+      {
+        "value": 24,
+        "unit": "fps",
+        "label": "Video frame rate"
+      },
+      {
+        "value": 3,
+        "unit": "methods",
+        "label": "Demo comparison"
+      }
+    ]
+  },
+  "method": {
+    "src": "/media/method-800.webp",
+    "large": "/media/method-1600.webp",
+    "width": 800,
+    "height": 300,
+    "alt": "Three views of the pavilion showing surface samples, splat ellipses, and the rendered result",
+    "number": 2,
+    "caption": "From left to right, the panels show samples on the pavilion surface, the same samples as splat ellipses, and the resulting render."
+  },
+  "compare": {
+    "baseline": {
+      "src": "/media/compare-baseline-800.webp",
+      "large": "/media/compare-baseline-1600.webp",
+      "width": 800,
+      "height": 450,
+      "alt": "Pavilion with blurred beam edges"
+    },
+    "ours": {
+      "src": "/media/compare-ours-800.webp",
+      "large": "/media/compare-ours-1600.webp",
+      "width": 800,
+      "height": 450,
+      "alt": "Pavilion with sharper beam edges"
+    }
+  },
+  "results": {
+    "methods": [
+      {
+        "id": "ours",
+        "label": "Ours",
+        "series": 1,
+        "ours": true
+      },
+      {
+        "id": "baseline",
+        "label": "Baseline",
+        "series": 2,
+        "ours": false
+      },
+      {
+        "id": "sparse",
+        "label": "Sparse",
+        "series": 3,
+        "ours": false
+      }
+    ],
+    "metrics": [
+      {
+        "id": "psnr",
+        "label": "PSNR",
+        "unit": "dB",
+        "min": 0,
+        "max": 40,
+        "higherIsBetter": true,
+        "values": {
+          "ours": 33.4,
+          "baseline": 28.6,
+          "sparse": 25.1
+        }
+      },
+      {
+        "id": "latency",
+        "label": "Frame time",
+        "unit": "ms",
+        "min": 0,
+        "max": 50,
+        "higherIsBetter": false,
+        "values": {
+          "ours": 21.2,
+          "baseline": 30.7,
+          "sparse": 16.5
+        }
+      }
+    ]
+  },
+  "videos": {
+    "ours": {
+      "label": "Ours",
+      "poster": "/media/video-ours.webp",
+      "mp4": "/media/video-ours.mp4",
+      "webm": "/media/video-ours.webm"
+    },
+    "baseline": {
+      "label": "Baseline",
+      "poster": "/media/video-baseline.webp",
+      "mp4": "/media/video-baseline.mp4",
+      "webm": "/media/video-baseline.webm"
+    },
+    "duration": 4,
+    "captions": "/media/pavilion.en.vtt",
+    "captionsKo": "/media/pavilion.ko.vtt",
+    "description": "The camera moves around the pavilion."
+  },
+  "viewer": {
+    "preview": {
+      "src": "/media/scene-preview-800.webp",
+      "large": "/media/scene-preview-1600.webp",
+      "width": 800,
+      "height": 450,
+      "alt": "Still view of the 3D pavilion scene"
+    },
+    "src": "/media/scene.splat"
+  },
+  "bibtex": "@inproceedings{seo2026pavilion,\n  title = {Gaussian Splat Rendering from Pavilion Surface Samples},\n  booktitle = {Proceedings of the Fictional Workshop on Graphics & Vision},\n  author = {Seo, Mira and Han, Noel},\n  year = {2026},\n  note = {Synthetic demo entry with \"quoted\" sample text}\n}"
+}

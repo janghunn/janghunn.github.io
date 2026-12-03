@@ -1,0 +1,171 @@
+{
+  "person": {
+    "id": "janghun-kim",
+    "name": "Janghun Kim"
+  },
+  "affiliation": "Electronics and Telecommunications Research Institute (ETRI)",
+  "location": "Daejeon, South Korea",
+  "description": "Janghun Kim: publications, experience and education.",
+  "bio": "My dream is to live an ordinary life.. (not quite there yet, but that's the goal..)",
+  "about": {
+    "label": "Research interests",
+    "tags": [
+      "Feed-forward 3DGS",
+      "Real-time rendering",
+      "Free-viewpoint rendering",
+      "Multi-view rendering"
+    ]
+  },
+  "links": [
+    {
+      "label": "E-mail",
+      "href": "mailto:janghun@etri.re.kr"
+    },
+    {
+      "label": "GitHub",
+      "href": "https://github.com/janghunn"
+    },
+    {
+      "label": "ORCID",
+      "href": "https://orcid.org/0000-0003-2087-2191"
+    },
+    {
+      "label": "DBLP",
+      "href": "https://dblp.org/pid/354/3275.html"
+    }
+  ],
+  "sections": [
+    "about",
+    "publications",
+    "software",
+    "experience",
+    "education"
+  ],
+  "publicationsNote": "Newest first · my name in bold",
+  "publications": [
+    {
+      "id": "pavesplat",
+      "venueTag": "ACCV 2026",
+      "title": "PaveSplat: Resolution-Robust Feed-Forward Gaussian Splatting with Residually Corrected Surface-Aligned Covariances",
+      "titleLang": "en",
+      "authors": [
+        {
+          "id": "janghun-kim",
+          "name": "Janghun Kim"
+        },
+        {
+          "id": "hyun-cheol-kim",
+          "name": "Hyun-Cheol Kim"
+        },
+        {
+          "id": "eunbin-an",
+          "name": "Eunbin An"
+        },
+        {
+          "id": "myeonghun-oh",
+          "name": "Myeonghun Oh"
+        },
+        {
+          "id": "hyon-gon-choo",
+          "name": "Hyon-Gon Choo"
+        }
+      ],
+      "venue": "Asian Conference on Computer Vision (ACCV), 2026 · Accepted",
+      "links": [
+        {
+          "label": "Paper",
+          "href": "https://arxiv.org/abs/2611.26045"
+        },
+        {
+          "label": "Project",
+          "href": "https://janghunn.github.io/pavesplat/"
+        },
+        {
+          "label": "Code",
+          "href": "https://github.com/janghunn/pavesplat"
+        },
+        {
+          "label": "Model weights",
+          "href": "https://huggingface.co/janghunn/pavesplat"
+        }
+      ]
+    },
+    {
+      "id": "pvhv",
+      "venueTag": "TOG 2023",
+      "title": "Potentially Visible Hidden-Volume Rendering for Multi-View Warping",
+      "titleLang": "en",
+      "authors": [
+        {
+          "id": "janghun-kim",
+          "name": "Janghun Kim"
+        },
+        {
+          "id": "sungkil-lee",
+          "name": "Sungkil Lee"
+        }
+      ],
+      "venue": "ACM Transactions on Graphics 42(4), Article 86, 2023",
+      "links": [
+        {
+          "label": "Paper",
+          "href": "https://doi.org/10.1145/3592108"
+        },
+        {
+          "label": "Project",
+          "href": "https://janghunn.github.io/pvhv/"
+        },
+        {
+          "label": "Code (re-implementation)",
+          "href": "https://github.com/janghunn/pvhv"
+        }
+      ]
+    }
+  ],
+  "software": [
+    {
+      "tag": "Software",
+      "title": "cc-orchestra",
+      "titleLang": "en",
+      "description": "A multi-agent harness for coding work. It splits a coding request into tasks and connects Claude Code and Codex CLI across planning, implementation and verification.",
+      "links": [
+        {
+          "label": "Project",
+          "href": "https://janghunn.github.io/cc-orchestra-site/"
+        }
+      ]
+    }
+  ],
+  "experience": [
+    {
+      "date": "2026.02 – now",
+      "title": "Electronics and Telecommunications Research Institute (ETRI)",
+      "detail": "Spatial Media Platform Research Section · Researcher",
+      "details": [
+        "Research and development of real-time dynamic spatial video generation and free-viewpoint rendering, aiming for real-time end to end",
+        "Daejeon, South Korea"
+      ]
+    },
+    {
+      "date": "2024.08 – 2026.01",
+      "title": "Korea Institute of Science and Technology Information (KISTI)",
+      "detail": "Open Extended Reality Convergence Research Center · Research Engineer",
+      "details": [
+        "Multi-device XR support in Unity (OpenXR, Meta, XREAL, Apple Vision, Vive and others)",
+        "Daejeon, South Korea"
+      ]
+    }
+  ],
+  "education": [
+    {
+      "date": "2022.09 – 2024.08",
+      "title": "M.S., Computer Science and Engineering",
+      "detail": "Sungkyunkwan University"
+    },
+    {
+      "date": "2017.03 – 2022.08",
+      "title": "B.S., Computer Science and Engineering",
+      "detail": "Sungkyunkwan University"
+    }
+  ]
+}

@@ -1,0 +1,174 @@
+{
+  "title": "정자 표면 표본을 이용한 가우시안 스플랫 렌더링",
+  "venue": "가상 시각 컴퓨팅 워크숍 2026",
+  "authors": [
+    {
+      "id": "mira-seo",
+      "name": "서미라",
+      "mark": 1
+    },
+    {
+      "id": "noel-han",
+      "name": "한노을",
+      "mark": 1
+    }
+  ],
+  "affiliation": {
+    "mark": 1,
+    "name": "모루 시각 컴퓨팅 연구실 (가상)"
+  },
+  "links": [
+    {
+      "label": "논문",
+      "href": "https://example.org/paper"
+    },
+    {
+      "label": "arXiv",
+      "href": "https://example.org/preprint"
+    },
+    {
+      "label": "코드",
+      "href": "https://example.org/code"
+    },
+    {
+      "label": "영상",
+      "href": "#videos"
+    },
+    {
+      "label": "BibTeX",
+      "href": "#bibtex"
+    }
+  ],
+  "teaser": {
+    "src": "/media/teaser-800.webp",
+    "large": "/media/teaser-1600.webp",
+    "width": 800,
+    "height": 450,
+    "alt": "서로 다른 색의 기둥과 가로보로 구성한 정자",
+    "caption": "스플랫으로 만든 합성 정자 장면이다."
+  },
+  "tldr": {
+    "description": "정자의 기둥과 가로보에 표본을 배치해 여러 시점에서 윤곽을 비교한다.",
+    "stats": [
+      {
+        "value": 12000,
+        "unit": "개",
+        "label": "장면 크기"
+      },
+      {
+        "value": 24,
+        "unit": "fps",
+        "label": "영상 프레임률"
+      },
+      {
+        "value": 3,
+        "unit": "종",
+        "label": "예시 비교"
+      }
+    ]
+  },
+  "method": {
+    "src": "/media/method-800.webp",
+    "large": "/media/method-1600.webp",
+    "width": 800,
+    "height": 300,
+    "alt": "표면 표본, 스플랫 타원, 렌더링 결과를 나란히 배치한 정자 도식",
+    "number": 2,
+    "caption": "왼쪽부터 정자 표면에서 뽑은 표본, 같은 표본을 나타내는 스플랫 타원, 스플랫으로 렌더링한 정자를 보여 준다."
+  },
+  "compare": {
+    "baseline": {
+      "src": "/media/compare-baseline-800.webp",
+      "large": "/media/compare-baseline-1600.webp",
+      "width": 800,
+      "height": 450,
+      "alt": "가로보 가장자리가 흐린 정자"
+    },
+    "ours": {
+      "src": "/media/compare-ours-800.webp",
+      "large": "/media/compare-ours-1600.webp",
+      "width": 800,
+      "height": 450,
+      "alt": "가로보 가장자리가 선명한 정자"
+    }
+  },
+  "results": {
+    "methods": [
+      {
+        "id": "ours",
+        "label": "제안 방법",
+        "series": 1,
+        "ours": true
+      },
+      {
+        "id": "baseline",
+        "label": "기준 방법",
+        "series": 2,
+        "ours": false
+      },
+      {
+        "id": "sparse",
+        "label": "희소 표본",
+        "series": 3,
+        "ours": false
+      }
+    ],
+    "metrics": [
+      {
+        "id": "psnr",
+        "label": "PSNR",
+        "unit": "dB",
+        "min": 0,
+        "max": 40,
+        "higherIsBetter": true,
+        "values": {
+          "ours": 33.4,
+          "baseline": 28.6,
+          "sparse": 25.1
+        }
+      },
+      {
+        "id": "latency",
+        "label": "프레임 시간",
+        "unit": "ms",
+        "min": 0,
+        "max": 50,
+        "higherIsBetter": false,
+        "values": {
+          "ours": 21.2,
+          "baseline": 30.7,
+          "sparse": 16.5
+        }
+      }
+    ]
+  },
+  "videos": {
+    "ours": {
+      "label": "제안 방법",
+      "poster": "/media/video-ours.webp",
+      "mp4": "/media/video-ours.mp4",
+      "webm": "/media/video-ours.webm"
+    },
+    "baseline": {
+      "label": "기준 방법",
+      "poster": "/media/video-baseline.webp",
+      "mp4": "/media/video-baseline.mp4",
+      "webm": "/media/video-baseline.webm"
+    },
+    "duration": 4,
+    "captions": "/media/pavilion.en.vtt",
+    "captionsKo": "/media/pavilion.ko.vtt",
+    "description": "카메라가 정자 주위를 돈다."
+  },
+  "viewer": {
+    "preview": {
+      "src": "/media/scene-preview-800.webp",
+      "large": "/media/scene-preview-1600.webp",
+      "width": 800,
+      "height": 450,
+      "alt": "3D 뷰어에 쓰는 정자 장면"
+    },
+    "src": "/media/scene.splat"
+  },
+  "bibtex": "@inproceedings{seo2026pavilion,\n  title = {Gaussian Splat Rendering from Pavilion Surface Samples},\n  booktitle = {Proceedings of the Fictional Workshop on Graphics & Vision},\n  author = {Seo, Mira and Han, Noel},\n  year = {2026},\n  note = {Synthetic demo entry with \"quoted\" sample text}\n}"
+}
