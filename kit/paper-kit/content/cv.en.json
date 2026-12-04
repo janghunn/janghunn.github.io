@@ -93,7 +93,7 @@
     },
     {
       "id": "pvhv",
-      "venueTag": "TOG 2023",
+      "venueTag": "TOG 2023 · SIGGRAPH 2023",
       "title": "Potentially Visible Hidden-Volume Rendering for Multi-View Warping",
       "titleLang": "en",
       "authors": [
@@ -106,7 +106,7 @@
           "name": "Sungkil Lee"
         }
       ],
-      "venue": "ACM Transactions on Graphics 42(4), Article 86, 2023",
+      "venue": "ACM Transactions on Graphics 42(4), Article 86, 2023 (SIGGRAPH 2023)",
       "links": [
         {
           "label": "Paper",
