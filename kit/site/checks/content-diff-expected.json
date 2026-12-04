@@ -138,5 +138,33 @@
     "kind": "link-added",
     "href": "/fonts/OFL-Geist.txt",
     "reason": "The paper-kit footer links to the local font licences."
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "ACM Transactions on Graphics 42(4), Article 86, 2023 (SIGGRAPH 2023)",
+    "reason": "PVHV was also presented at SIGGRAPH 2023 (TOG 42(4) is the SIGGRAPH 2023 papers issue); user request T413, 20261204",
+    "at": "publications[2]"
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "TOG 2023 · SIGGRAPH 2023",
+    "reason": "PVHV was also presented at SIGGRAPH 2023 (TOG 42(4) is the SIGGRAPH 2023 papers issue); user request T413, 20261204",
+    "at": "publications[2]"
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "ACM Transactions on Graphics 42(4), 논문 번호 86, 2023 (SIGGRAPH 2023)",
+    "reason": "PVHV was also presented at SIGGRAPH 2023 (TOG 42(4) is the SIGGRAPH 2023 papers issue); user request T413, 20261204",
+    "at": "publications[2]"
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "TOG 2023 · SIGGRAPH 2023",
+    "reason": "PVHV was also presented at SIGGRAPH 2023 (TOG 42(4) is the SIGGRAPH 2023 papers issue); user request T413, 20261204",
+    "at": "publications[2]"
   }
 ]
