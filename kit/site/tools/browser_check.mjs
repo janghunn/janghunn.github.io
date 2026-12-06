@@ -109,9 +109,10 @@ export async function staticResponse(directory, { method, url }) {
   }
 }
 
-export async function startStaticServer(directory) {
+export async function startStaticServer(directory, beforeResponse) {
   directory = await realpath(directory)
   const server = createServer(async (request, response) => {
+    await beforeResponse?.(request)
     const { status, headers, body } = await staticResponse(directory, request)
     response.writeHead(status, headers).end(body)
   })
@@ -438,11 +439,12 @@ async function withPages(cdp, audit) {
       }
       return result.result.value
     }
-    async function waitAt(url) {
+    async function waitAt(url, referrer = null) {
       await waitFor(async () => {
         if (problems.length) throw new Error(problems.join('\n'))
         try {
-          return await evaluate(expected => location.href === expected && document.readyState === 'complete', url)
+          return await evaluate((expected, from) => location.href === expected && document.readyState === 'complete' &&
+            (from === null || document.referrer === from), url, referrer)
         } catch (error) {
           if (!/context (?:was destroyed|with specified id)|Inspected target navigated/i.test(error.message)) throw error
           return false
@@ -696,7 +698,7 @@ const theme = page => page.evaluate(() => document.documentElement.dataset.theme
 const put = (page, key, value) => page.evaluate((k, v) => localStorage.setItem(k, v), key, value)
 const getLanguage = page => page.evaluate(() => localStorage.getItem('ws-lang'))
 
-async function runChecks(cdp, origin, shots, version, records) {
+async function runChecks(cdp, origin, shots, version, records, hold) {
   let checks = 0
   const files = []
   const test = async (label, audit) => {
@@ -819,6 +821,32 @@ async function runChecks(cdp, origin, shots, version, records) {
     await first.waitAt(origin + '/ko/')
     requireState(await getLanguage(second) === 'ko', 'Korean preference missing')
   })
+  await test('Redirect race keeps the newest saved choice', async open => {
+    const first = await open(390)
+    const second = await open(390)
+    await first.navigate(origin + '/?lang=en')
+    await second.navigate(origin + '/?lang=en')
+    await first.send('Network.setCacheDisabled', { cacheDisabled: true })
+    await put(first, 'ws-lang', 'ko')
+    const release = Promise.withResolvers()
+    let requested = false
+    hold.korean = () => {
+      requested = true
+      return release.promise
+    }
+    try {
+      const { errorText } = await first.send('Page.navigate', { url: origin + '/' })
+      if (errorText && errorText !== 'net::ERR_ABORTED') throw new Error('Navigation failed: ' + errorText)
+      await waitFor(() => requested, 'the held Korean document request', cdp.signal)
+      await put(second, 'ws-lang', 'en')
+    } finally {
+      delete hold.korean
+      release.resolve()
+    }
+    await first.waitAt(origin + '/', origin + '/ko/')
+    const lang = await first.evaluate(() => document.documentElement.lang)
+    requireState(lang === 'en', 'Expected English after the redirect race', lang)
+  })
   for (const route of ['/', '/ko/']) {
     await test('Visible fragments on ' + route, async open => {
       const page = await open(390)
@@ -858,9 +886,12 @@ async function main() {
   try {
     const records = await loadExpectedSegments(abort.signal)
     if (shots) await reserveOutputDirectory(shots)
-    server = await startStaticServer(root)
+    const hold = {}
+    server = await startStaticServer(root, request => {
+      if (request.method === 'GET' && request.url === '/ko/') return hold.korean?.()
+    })
     const origin = 'http://127.0.0.1:' + server.address().port
-    const checks = await withChrome(chrome, abort.signal, (cdp, version) => runChecks(cdp, origin, shots, version, records))
+    const checks = await withChrome(chrome, abort.signal, (cdp, version) => runChecks(cdp, origin, shots, version, records, hold))
     console.log(`BROWSER: PASS (${checks} checks)`)
   } finally {
     if (server) await stopServer(server)

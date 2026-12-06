@@ -359,7 +359,16 @@ test('queued storage events follow the live other language only on an unpinned U
 const redirectKey = 'pk-lang-redirect'
 const enReturn = '/?theme=dark#education'
 const koReturn = '/ko/?theme=dark#education'
-const marker = (to = koReturn, at = 20000) => JSON.stringify({ to, at })
+const marker = (to = koReturn) => JSON.stringify({ to })
+
+test('a slow Korean arrival still rechecks the language saved by another tab', () => {
+  const english = visit(enReturn, { 'ws-lang': 'ko' })
+  const arrival = visit(koReturn, { 'ws-lang': 'en' }, {
+    session: english.session, referrer: 'https://example.test' + enReturn, now: 3600000,
+  })
+  assert.deepEqual(arrival.redirects, [enReturn])
+  assert.deepEqual(arrival.session, {})
+})
 
 test('the startup redirect rechecks the language saved by another tab before arrival', () => {
   const english = visit(enReturn, { 'ws-lang': 'ko' })
@@ -367,7 +376,7 @@ test('the startup redirect rechecks the language saved by another tab before arr
   assert.deepEqual(english.sessionWrites, [['remove', redirectKey], ['set', redirectKey, marker()]])
   english.writes['ws-lang'] = 'en'
   const arrival = visit(koReturn, english.writes, {
-    session: english.session, referrer: 'https://example.test' + enReturn, now: 30000,
+    session: english.session, referrer: 'https://example.test' + enReturn,
   })
   assert.deepEqual(arrival.redirects, [enReturn])
   assert.deepEqual(arrival.sessionWrites, [['remove', redirectKey]])
@@ -401,19 +410,17 @@ test('a Korean arrival consumes its marker and follows later storage events', ()
   assert.deepEqual(arrival.redirects, [enReturn])
 })
 
-test('only matching, recent markers with an English referrer affect an unpinned arrival', () => {
+test('only matching markers with an English referrer affect an unpinned arrival', () => {
   const saved = { 'ws-lang': 'en' }
   const referrer = 'https://example.test' + enReturn
-  for (const [value, from, now] of [
-    [undefined, referrer, 20000], [marker(), '', 20000], [marker(), 'not a URL', 20000],
-    [marker(), 'https://outside.test/', 20000], [marker(), 'https://example.test/ko/', 20000],
-    [marker(), referrer, 30001], [marker(), referrer, 19999],
-    [marker('/ko/#different'), referrer, 20000], [marker(koReturn, '20000'), referrer, 20000],
-    ['{', referrer, 20000], ['null', referrer, 20000],
+  for (const [value, from] of [
+    [undefined, referrer], [marker(), ''], [marker(), 'not a URL'],
+    [marker(), 'https://outside.test/'], [marker(), 'https://example.test/ko/'],
+    [marker('/ko/#different'), referrer], ['{', referrer], ['null', referrer],
   ]) {
     const session = value === undefined ? {} : { [redirectKey]: value }
-    const korean = visit(koReturn, saved, { session, referrer: from, now })
-    assert.deepEqual(korean.redirects, [], JSON.stringify({ value, from, now }))
+    const korean = visit(koReturn, saved, { session, referrer: from })
+    assert.deepEqual(korean.redirects, [], JSON.stringify({ value, from }))
     assert.deepEqual(session, {})
   }
 

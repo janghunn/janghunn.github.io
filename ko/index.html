@@ -66,17 +66,14 @@
   }
 
   function moveToSavedKorean() {
-    sessionSave(redirectKey, JSON.stringify({ to: '/ko/' + location.search + location.hash, at: Date.now() }));
+    sessionSave(redirectKey, JSON.stringify({ to: '/ko/' + location.search + location.hash }));
     move('ko');
   }
 
   function arrivedFromEnglish(marker) {
     try {
       var redirect = JSON.parse(marker);
-      if (!redirect || redirect.to !== location.pathname + location.search + location.hash ||
-          typeof redirect.at !== 'number') return false;
-      var age = Date.now() - redirect.at;
-      if (!(age >= 0 && age <= 10000)) return false;
+      if (!redirect || redirect.to !== location.pathname + location.search + location.hash) return false;
       var referrer = new URL(document.referrer);
       return referrer.origin === location.origin && (referrer.pathname === '/' || referrer.pathname === '/index.html');
     } catch (error) {
