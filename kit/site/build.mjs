@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -285,6 +285,9 @@ function committedOutput(root) {
   try {
     const localNames = execFileSync('git', ['rev-parse', '--local-env-vars'], { stdio })
     for (const name of localNames.toString().trim().split('\n')) delete env[name]
+    for (const name of ['GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS']) {
+      delete env[name]
+    }
 
     const index = new Map()
     for (const [path, [mode, oid, stage]] of records(git(['ls-files', '-s', '-z']))) {
@@ -300,7 +303,7 @@ function committedOutput(root) {
         committed.set(path, { mode, oid })
       }
     }
-    return { tracked, committed }
+    return { tracked, indexed: new Set(index.keys()), committed }
   } catch (error) {
     const message = error.stderr?.toString().trim() || error.message
     throw new Error('refusing to publish: cannot read the last commit: ' + message.split('\n')[0], { cause: error })
@@ -319,6 +322,27 @@ async function matchesCommit(file, entry) {
   return hash.update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === entry.oid
 }
 
+// On Linux, this sees the processes the build may inspect through /proc.
+async function heldOpen(file) {
+  const { dev, ino } = await stat(file, { bigint: true })
+  const inode = String(ino)
+  const ignoreUnreadable = error => {
+    if (!['EACCES', 'EPERM', 'ENOENT', 'ESRCH'].includes(error.code)) throw error
+  }
+  for (const pid of await readdir('/proc')) {
+    if (!/^\d+$/.test(pid)) continue
+    const descriptors = join('/proc', pid, 'fd')
+    const names = await readdir(descriptors).catch(ignoreUnreadable)
+    for (const name of names ?? []) {
+      const info = await stat(join(descriptors, name), { bigint: true }).catch(ignoreUnreadable)
+      if (info?.dev === dev && info.ino === ino) return true
+    }
+    const maps = await readFile(join('/proc', pid, 'maps'), 'utf8').catch(ignoreUnreadable)
+    if (maps?.split('\n').some(line => line.trimStart().split(/\s+/, 5)[4] === inode)) return true
+  }
+  return false
+}
+
 // Callers hold the site lock. Tests replace take to simulate a save.
 export async function publish(root, staged, current, { take = rename } = {}) {
   const area = resolve(root, stagingArea)
@@ -328,8 +352,7 @@ export async function publish(root, staged, current, { take = rename } = {}) {
       throw new Error(`refusing to publish: an earlier publish left ${stagingArea}/${leftover}; restore or remove it by hand`)
     }
   }
-  const { tracked, committed } = committedOutput(root)
-  const kept = []
+  const { tracked, indexed, committed } = committedOutput(root)
   const steps = []
   const refusals = []
 
@@ -345,8 +368,10 @@ export async function publish(root, staged, current, { take = rename } = {}) {
     const bytes = info && await readFile(target).catch(error => {
       if (error.code !== 'ENOENT') throw error
     })
-    if (!bytes) steps.push({ action: 'create', path })
-    else if (bytes.equals(staged.get(path))) continue
+    if (!bytes) {
+      if (tracked.has(path) || indexed.has(path)) refusals.push(`refusing to replace ${path}: it has uncommitted changes`)
+      else steps.push({ action: 'create', path })
+    } else if (bytes.equals(staged.get(path))) continue
     else if (await matchesCommit(target, committed.get(path))) steps.push({ action: 'replace', path })
     else {
       const reason = tracked.has(path) ? 'it has uncommitted changes' : 'it is not committed'
@@ -354,11 +379,7 @@ export async function publish(root, staged, current, { take = rename } = {}) {
     }
   }
   for (const path of current.keys()) {
-    if (staged.has(path)) continue
-    if (!tracked.has(path)) {
-      kept.push(path)
-      continue
-    }
+    if (staged.has(path) || !tracked.has(path)) continue
     const target = join(root, path)
     const info = await statIfPresent(target)
     if (!info) continue
@@ -394,22 +415,25 @@ export async function publish(root, staged, current, { take = rename } = {}) {
           } catch (error) {
             if (error.code !== 'ENOENT') throw error
             if (action === 'remove') continue
+            throw new Error(`refusing to replace ${path}: it changed during publish`)
           }
         }
         if (taken) {
-          let detail = ''
-          const unchanged = await matchesCommit(taken, committed.get(path)).catch(error => {
-            detail = ` (${error.message})`
-            return false
-          })
-          if (!unchanged) {
+          let reason = 'it changed during publish'
+          try {
+            if (await heldOpen(taken)) reason = 'another program has it open'
+            else if (await matchesCommit(taken, committed.get(path))) reason = ''
+          } catch (error) {
+            reason += ` (${error.message})`
+          }
+          if (reason) {
             let location = `; its bytes are at ${taken}`
             try {
               await link(taken, target)
               await unlink(taken)
               location = ''
             } catch {}
-            throw new Error(`refusing to ${action} ${path}: it changed during publish${detail}${location}`)
+            throw new Error(`refusing to ${action} ${path}: ${reason}${location}`)
           }
         }
         if (action !== 'remove') {
@@ -430,8 +454,10 @@ export async function publish(root, staged, current, { take = rename } = {}) {
     }
   }
 
+  const after = await inventory(root)
+  const kept = [...after.keys()].filter(path => !staged.has(path) && !tracked.has(path))
   const allowedExtras = new Set(kept.map(path => 'Extra: ' + path))
-  const problems = differences(staged, await inventory(root)).filter(line => !allowedExtras.has(line))
+  const problems = differences(staged, after).filter(line => !allowedExtras.has(line))
   if (problems.length) {
     throw new Error(['the output changed during publish; rerun the build:', ...problems].join('\n'))
   }

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, truncate, unlink, writeFile } from 'node:fs/promises'
+import { execFileSync, spawn } from 'node:child_process'
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { inventory, publish } from '../build.mjs'
 
 const area = 'kit/paper-kit/.astro'
@@ -22,10 +23,20 @@ const staged = new Map(Object.entries({
   'ko/index.html': 'KO 2',
 }).map(([path, bytes]) => [path, Buffer.from(bytes)]))
 
-function git(dir, args, env = process.env) {
+const gitStdio = ['ignore', 'pipe', 'pipe']
+const gitLocalNames = execFileSync('git', ['rev-parse', '--local-env-vars'], { stdio: gitStdio })
+  .toString().trim().split('\n')
+
+function fixtureGitEnv() {
+  const env = { ...process.env }
+  for (const name of gitLocalNames) delete env[name]
+  return env
+}
+
+function git(dir, args, env = fixtureGitEnv()) {
   return execFileSync('git', ['-C', dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
     '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], {
-    env, stdio: ['ignore', 'pipe', 'pipe'],
+    env, stdio: gitStdio,
   })
 }
 
@@ -139,6 +150,13 @@ test('publish replaces committed output, creates nested assets and skips an iden
 })
 
 test('publish hashes raw bytes in a SHA-256 repository with a tab and newline in the filename', async t => {
+  const probe = await temporary(t)
+  try {
+    git(probe, ['init', '--object-format=sha256'])
+  } catch {
+    t.skip('Git without SHA-256 object support')
+    return
+  }
   const dir = await fixture(t, ['--object-format=sha256'])
   const path = '_astro/tab\tline\n.js'
   await writeFile(join(dir, path), 'old')
@@ -302,11 +320,11 @@ test('publish reports link failures and keeps any taken original', async t => {
   }
 })
 
-test('publish checks for a changed skipped file, a recreated stale asset and a late stray', async t => {
+test('publish checks for a changed skipped file and a recreated stale asset, and keeps a late stray', async t => {
   for (const [path, difference] of [
     ['_astro/shared.css', 'Changed'],
     ['_astro/old.js', 'Extra'],
-    ['_astro/late.js', 'Extra'],
+    ['_astro/late.js', null],
   ]) {
     await t.test(path, async t => {
       const dir = await fixture(t)
@@ -316,25 +334,164 @@ test('publish checks for a changed skipped file, a recreated stale asset and a l
         await rename(path, saved)
         if (path === trigger) await writeFile(target, 'edited')
       }
-      await assert.rejects(publish(dir, staged, await inventory(dir), { take }), {
-        message: `the output changed during publish; rerun the build:\n${difference}: ${path}`,
-      })
+      const attempt = publish(dir, staged, await inventory(dir), { take })
+      if (difference) {
+        await assert.rejects(attempt, {
+          message: `the output changed during publish; rerun the build:\n${difference}: ${path}`,
+        })
+      } else {
+        assert.deepEqual(await attempt, [path])
+        assert.deepEqual(await inventory(dir), new Map(staged).set(path, Buffer.from('edited')))
+      }
       assert.equal(await readFile(target, 'utf8'), 'edited')
       assert.deepEqual(await pending(dir), [])
     })
   }
 })
 
-test('publish proceeds when a replacement or removal disappears before the take', async t => {
+test('publish refuses to recreate a tracked or indexed file deleted before planning', async t => {
+  for (const [name, path, remove] of [
+    ['staged deletion', 'index.html', dir => git(dir, ['rm', '-q', '--', 'index.html'])],
+    ['unstaged deletion', 'index.html', dir => unlink(join(dir, 'index.html'))],
+    ['deleted index addition', '_astro/new.js', async dir => {
+      const target = join(dir, '_astro/new.js')
+      await writeFile(target, 'added')
+      git(dir, ['add', '--', '_astro/new.js'])
+      await unlink(target)
+    }],
+  ]) {
+    await t.test(name, async t => {
+      const dir = await fixture(t)
+      await remove(dir)
+      await assertPlanningRefusal(dir, await inventory(dir), `refusing to replace ${path}: it has uncommitted changes`)
+      await assert.rejects(lstat(join(dir, path)), { code: 'ENOENT' })
+    })
+  }
+})
+
+test('publish proceeds when a removal disappears before the take', async t => {
   const dir = await fixture(t)
-  const vanished = ['fonts/a.txt', '_astro/old.js'].map(path => join(dir, path))
+  const vanished = join(dir, '_astro/old.js')
   const take = async (path, saved) => {
-    if (vanished.includes(path)) await unlink(path)
+    if (path === vanished) await unlink(path)
     await rename(path, saved)
   }
   assert.deepEqual(await publish(dir, staged, await inventory(dir), { take }), [])
   assert.deepEqual(await inventory(dir), staged)
   assert.deepEqual(await pending(dir), [])
+})
+
+test('publish refuses to recreate a replacement that disappears before the take', async t => {
+  const dir = await fixture(t)
+  const vanished = join(dir, 'fonts/a.txt')
+  const take = async (path, saved) => {
+    if (path === vanished) await unlink(path)
+    await rename(path, saved)
+  }
+  const current = await inventory(dir)
+  await assert.rejects(publish(dir, staged, current, { take }), {
+    message: 'refusing to replace fonts/a.txt: it changed during publish',
+  })
+  current.delete('fonts/a.txt')
+  assert.deepEqual(await inventory(dir), current)
+  await assert.rejects(lstat(vanished), { code: 'ENOENT' })
+  assert.deepEqual(await pending(dir), [])
+})
+
+test('publish preserves files held open before or during publish', async t => {
+  for (const [action, path, alreadyOpen] of [
+    ['remove', '_astro/old.js', false],
+    ['replace', 'index.html', false],
+    ['remove', '_astro/old.js', true],
+  ]) {
+    await t.test(`${action} with a descriptor opened ${alreadyOpen ? 'before' : 'during'} publish`, async t => {
+      const dir = await fixture(t)
+      const target = join(dir, path)
+      let handle
+      const take = async (file, saved) => {
+        if (file === target && !handle) handle = await open(file, 'r+')
+        await rename(file, saved)
+      }
+      try {
+        if (alreadyOpen) handle = await open(target, 'r+')
+        await assert.rejects(publish(dir, staged, await inventory(dir), { take }), {
+          message: `refusing to ${action} ${path}: another program has it open`,
+        })
+        await handle.write('late edit', 0)
+      } finally {
+        await handle?.close()
+      }
+      assert.ok((await readFile(target, 'utf8')).startsWith('late edit'))
+      assert.deepEqual(await pending(dir), [])
+    })
+  }
+})
+
+test('publish preserves a stale asset with a shared writable mapping in another process', async t => {
+  const dir = await fixture(t)
+  const stale = join(dir, '_astro/old.js')
+  const ready = join(dir, 'mapped')
+  const go = join(dir, 'write-mapping')
+  const log = join(dir, 'mapping.log')
+  const script = `
+import mmap, sys, time
+from pathlib import Path
+
+path, ready, go = map(Path, sys.argv[1:])
+with path.open('r+b') as file:
+    mapping = mmap.mmap(file.fileno(), 0)
+with mapping:
+    ready.touch()
+    deadline = time.monotonic() + 20
+    while not go.exists():
+        if time.monotonic() >= deadline:
+            sys.exit('timed out waiting to write the mapping')
+        time.sleep(0.01)
+    mapping[0:1] = b'X'
+    mapping.flush()
+`
+  let child
+  let exited
+  const take = async (path, saved) => {
+    if (path === stale) {
+      const output = await open(log, 'w')
+      try {
+        child = spawn('python3', ['-c', script, path, ready, go], { stdio: ['ignore', output.fd, output.fd] })
+        exited = new Promise(resolve => {
+          child.once('exit', (code, signal) => resolve({ code, signal }))
+          child.once('error', error => resolve({ error }))
+        })
+      } finally {
+        await output.close()
+      }
+      const deadline = Date.now() + 20_000
+      while (true) {
+        const state = await lstat(ready).catch(error => {
+          if (error.code !== 'ENOENT') throw error
+        })
+        if (state) break
+        assert.ok(Date.now() < deadline, 'timed out waiting for the writable mapping')
+        const result = await Promise.race([exited, delay(10)])
+        if (result) throw result.error ?? new Error(await readFile(log, 'utf8'))
+      }
+    }
+    await rename(path, saved)
+  }
+  try {
+    await assert.rejects(publish(dir, staged, await inventory(dir), { take }), {
+      message: 'refusing to remove _astro/old.js: another program has it open',
+    })
+    await writeFile(go, '')
+    const result = await exited
+    assert.equal(result.code, 0, result.error?.message ?? await readFile(log, 'utf8'))
+    assert.equal(await readFile(stale, 'utf8'), 'Xld asset')
+    assert.deepEqual(await pending(dir), [])
+  } finally {
+    if (child) {
+      child.kill()
+      await exited
+    }
+  }
 })
 
 test('publish propagates a failed take and can retry after the cause clears', async t => {
@@ -349,17 +506,24 @@ test('publish propagates a failed take and can retry after the cause clears', as
 })
 
 test('publish restores a taken file when verifying its bytes fails', async t => {
+  if (process.getuid?.() === 0) {
+    t.skip('root can read mode 000 files')
+    return
+  }
   const dir = await fixture(t)
   const font = join(dir, 'fonts/a.txt')
-  const length = 2 ** 32
   const take = async (path, saved) => {
-    if (path === font) await truncate(path, length)
     await rename(path, saved)
+    if (path === font) await chmod(saved, 0o000)
   }
-  await assert.rejects(publish(dir, staged, await inventory(dir), { take }), {
-    message: /^refusing to replace fonts\/a\.txt: it changed during publish \(File size .+\)$/,
-  })
-  assert.equal((await lstat(font)).size, length)
+  try {
+    await assert.rejects(publish(dir, staged, await inventory(dir), { take }), {
+      message: /^refusing to replace fonts\/a\.txt: it changed during publish \(EACCES.+\)$/,
+    })
+    assert.equal((await lstat(font)).mode & 0o777, 0o000)
+  } finally {
+    await chmod(font, 0o644)
+  }
   assert.equal(await readFile(join(dir, 'index.html'), 'utf8'), 'EN 1')
   assert.deepEqual(await pending(dir), [])
 })
@@ -380,9 +544,26 @@ test('publish uses the real index despite an inherited GIT_INDEX_FILE', async t 
   git(dir, ['add', 'index.html'])
   await writeFile(join(dir, 'index.html'), 'EN 1')
   const alternate = join(await temporary(t), 'index')
-  git(dir, ['read-tree', 'HEAD'], { ...process.env, GIT_INDEX_FILE: alternate })
+  git(dir, ['read-tree', 'HEAD'], { ...fixtureGitEnv(), GIT_INDEX_FILE: alternate })
   setEnv(t, 'GIT_INDEX_FILE', alternate)
   await assertPlanningRefusal(dir, await inventory(dir), 'refusing to replace index.html: it has uncommitted changes')
+})
+
+test('publish ignores an inherited case-insensitive Git pathspec setting', async t => {
+  const dir = await fixture(t)
+  setEnv(t, 'GIT_ICASE_PATHSPECS', '1')
+  assert.deepEqual(await publish(dir, staged, await inventory(dir)), [])
+  assert.deepEqual(await inventory(dir), staged)
+  assert.deepEqual(await pending(dir), [])
+})
+
+test('fixture Git ignores inherited repository paths', async t => {
+  const dir = await fixture(t)
+  const elsewhere = await temporary(t)
+  setEnv(t, 'GIT_DIR', join(elsewhere, '.git'))
+  setEnv(t, 'GIT_WORK_TREE', elsewhere)
+  setEnv(t, 'GIT_INDEX_FILE', join(elsewhere, 'index'))
+  assert.equal(git(dir, ['rev-parse', '--show-toplevel']).toString().trim(), await realpath(dir))
 })
 
 test('publish never treats a lossy Git filename as its UTF-8 alias', async t => {
