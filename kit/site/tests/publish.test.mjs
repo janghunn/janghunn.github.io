@@ -167,7 +167,13 @@ test('publish replaces committed output, creates nested assets and skips an iden
   const output = new Map(staged).set('_astro/chunks/b.js', Buffer.alloc(0))
   const shared = join(dir, '_astro/shared.css')
   const { ino } = await lstat(shared)
-  const kept = await publish(dir, output)
+  const umask = process.umask(0o022)
+  let kept
+  try {
+    kept = await publish(dir, output)
+  } finally {
+    process.umask(umask)
+  }
   assert.equal(kept, await keptDirectory(dir))
   assert.equal((await lstat(join(dir, kept))).mode & 0o777, 0o700)
   const originals = new Map(Object.entries(published).filter(([path]) => path !== '_astro/shared.css')
@@ -251,9 +257,8 @@ test('publish hashes raw bytes in a SHA-256 repository with a tab and newline in
   assert.deepEqual(await inventory(dir), output)
 })
 
-test('publish refuses a stale asset edited after inventory', async t => {
+test('publish refuses to remove a stale asset with uncommitted edits', async t => {
   const dir = await fixture(t)
-  await inventory(dir)
   await writeFile(join(dir, '_astro/old.js'), 'edited')
   await assertPlanningRefusal(dir, 'refusing to remove _astro/old.js: it has uncommitted changes')
 })
@@ -377,6 +382,126 @@ test('publish refuses invalid output-tree entries before moving anything', async
       assert.deepEqual(await areaEntries(dir), [])
     })
   }
+})
+
+test('publish refuses a folder it cannot list that holds published or committed files', async t => {
+  const cases = [
+    {
+      name: 'nested checkout beside a published page',
+      folder: 'ko',
+      arrange: dir => git(dir, ['init', '-q', 'ko']),
+    },
+    {
+      name: 'link beside published assets',
+      folder: '_astro',
+      entry: 'link.js',
+      arrange: dir => symlink('old.js', join(dir, '_astro/link.js')),
+    },
+    {
+      name: 'nested checkout beside a committed file only',
+      folder: '_astro/chunks',
+      arrange: async dir => {
+        await mkdir(join(dir, '_astro/chunks'))
+        await writeFile(join(dir, '_astro/chunks/gone.js'), 'gone')
+        git(dir, ['add', '--', '_astro/chunks/gone.js'])
+        git(dir, ['commit', '-q', '-m', 'chunk'])
+        git(dir, ['init', '-q', '_astro/chunks'])
+      },
+      check: async dir => assert.equal(await readFile(join(dir, '_astro/chunks/gone.js'), 'utf8'), 'gone'),
+    },
+    {
+      name: 'nested checkout beside a new published file only',
+      folder: '_astro/chunks',
+      arrange: dir => git(dir, ['init', '-q', '_astro/chunks']),
+      output: new Map(staged).set('_astro/chunks/new.js', Buffer.from('new chunk')),
+    },
+    {
+      name: 'nested checkout beside a committed file with a non-UTF-8 name',
+      folder: '_astro/chunks',
+      arrange: async dir => {
+        await mkdir(join(dir, '_astro/chunks'))
+        const path = Buffer.concat([Buffer.from(join(dir, '_astro/chunks') + '/'), Buffer.from([0xff]), Buffer.from('.js')])
+        await writeFile(path, 'gone')
+        git(dir, ['add', '-A'])
+        git(dir, ['commit', '-q', '-m', 'raw chunk'])
+        git(dir, ['init', '-q', '_astro/chunks'])
+      },
+      check: async dir => {
+        const path = Buffer.concat([Buffer.from(join(dir, '_astro/chunks') + '/'), Buffer.from([0xff]), Buffer.from('.js')])
+        assert.equal(await readFile(path, 'utf8'), 'gone')
+      },
+    },
+    {
+      name: 'link in a folder that can be listed but not entered',
+      folder: 'ko',
+      mode: 0o600,
+      entry: 'link.html',
+      arrange: dir => symlink('index.html', join(dir, 'ko/link.html')),
+      expected: { code: 'EACCES', syscall: 'lstat' },
+    },
+  ]
+  for (const { name, folder, mode = 0o300, entry = '.git', arrange, output = staged, check,
+    expected = { message: `refusing to publish: cannot list ${folder} (EACCES), which holds published or committed files` },
+  } of cases) {
+    await t.test(name, async t => {
+      if (process.getuid?.() === 0) return t.skip('root can list and enter any directory')
+      const dir = await fixture(t)
+      await arrange(dir)
+      await chmod(join(dir, folder), mode)
+      try {
+        await assert.rejects(publish(dir, output), expected)
+      } finally {
+        await chmod(join(dir, folder), 0o755)
+      }
+      for (const [path, bytes] of Object.entries(published)) {
+        assert.equal(await readFile(join(dir, path), 'utf8'), bytes)
+      }
+      for (const path of output.keys()) {
+        if (!Object.hasOwn(published, path)) await assert.rejects(lstat(join(dir, path)), { code: 'ENOENT' })
+      }
+      assert.deepEqual(await areaEntries(dir), [])
+      const info = await lstat(join(dir, folder, entry))
+      assert.ok(entry === '.git' ? info.isDirectory() : info.isSymbolicLink())
+      await check?.(dir)
+    })
+  }
+})
+
+test('publish refuses a .git entry it can see in a folder it cannot enter', async t => {
+  if (process.getuid?.() === 0) return t.skip('root can list and enter any directory')
+  const dir = await fixture(t)
+  git(dir, ['init', '-q', '_astro/private'])
+  const folder = join(dir, '_astro/private')
+  await chmod(folder, 0o600)
+  try {
+    await assert.rejects(publish(dir, staged), { message: 'Git metadata in output: _astro/private/.git' })
+  } finally {
+    await chmod(folder, 0o755)
+  }
+  for (const [path, bytes] of Object.entries(published)) {
+    assert.equal(await readFile(join(dir, path), 'utf8'), bytes)
+  }
+  await assert.rejects(lstat(join(dir, '_astro/new.js')), { code: 'ENOENT' })
+  assert.deepEqual(await areaEntries(dir), [])
+  assert.ok((await lstat(join(folder, '.git'))).isDirectory())
+})
+
+test('publish proceeds past a folder it cannot list that holds no published or committed file', async t => {
+  if (process.getuid?.() === 0) return t.skip('root can list and enter any directory')
+  const dir = await fixture(t)
+  const folder = join(dir, '_astro/new')
+  await mkdir(folder)
+  await writeFile(join(folder, 'keep.txt'), 'stray')
+  await chmod(folder, 0o300)
+  try {
+    assert.equal(await publish(dir, staged), await keptDirectory(dir))
+    assert.equal((await lstat(folder)).mode & 0o777, 0o300)
+  } finally {
+    await chmod(folder, 0o755)
+  }
+  assert.equal(await readFile(join(folder, 'keep.txt'), 'utf8'), 'stray')
+  assert.deepEqual(await inventory(dir), new Map(staged).set('_astro/new/keep.txt', Buffer.from('stray')))
+  assert.deepEqual(await pending(dir), [])
 })
 
 test('publish refuses symlink and file ancestors before moving anything', async t => {
