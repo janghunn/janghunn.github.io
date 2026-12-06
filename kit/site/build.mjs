@@ -1,8 +1,8 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkVendor, root, withSiteLock } from './vendor.mjs'
 
@@ -322,43 +322,44 @@ async function matchesCommit(file, entry) {
   return hash.update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === entry.oid
 }
 
-// On Linux, this sees the processes the build may inspect through /proc.
-async function heldOpen(file) {
-  const { dev, ino } = await stat(file, { bigint: true })
-  const inode = String(ino)
-  const ignoreUnreadable = error => {
-    if (!['EACCES', 'EPERM', 'ENOENT', 'ESRCH'].includes(error.code)) throw error
-  }
-  for (const pid of await readdir('/proc')) {
-    if (!/^\d+$/.test(pid)) continue
-    const descriptors = join('/proc', pid, 'fd')
-    const names = await readdir(descriptors).catch(ignoreUnreadable)
-    for (const name of names ?? []) {
-      const info = await stat(join(descriptors, name), { bigint: true }).catch(ignoreUnreadable)
-      if (info?.dev === dev && info.ino === ino) return true
-    }
-    const maps = await readFile(join('/proc', pid, 'maps'), 'utf8').catch(ignoreUnreadable)
-    if (maps?.split('\n').some(line => line.trimStart().split(/\s+/, 5)[4] === inode)) return true
-  }
-  return false
-}
-
 // Callers hold the site lock. Tests replace take to simulate a save.
-export async function publish(root, staged, current, { take = rename } = {}) {
+export async function publish(root, staged, { take = rename } = {}) {
   const area = resolve(root, stagingArea)
   if (await statIfPresent(area)) {
     const leftover = (await readdir(area)).find(name => name.startsWith('publish-'))
     if (leftover) {
-      throw new Error(`refusing to publish: an earlier publish left ${stagingArea}/${leftover}; restore or remove it by hand`)
+      const kept = `${stagingArea}/replaced-${leftover.slice('publish-'.length)}`
+      const location = (await statIfPresent(join(root, kept)))?.isDirectory()
+        ? `; the files it moved are in ${kept}` : ''
+      throw new Error(`refusing to publish: an earlier publish left ${stagingArea}/${leftover}; restore or remove it by hand${location}`)
     }
   }
   const { tracked, indexed, committed } = committedOutput(root)
   const steps = []
   const refusals = []
+  const checkedAncestors = new Map()
+  const removals = [...tracked].filter(path => !staged.has(path))
+
+  async function checkAncestors(path) {
+    let ancestor = ''
+    for (const part of path.split('/').slice(0, -1)) {
+      ancestor = join(ancestor, part)
+      if (!checkedAncestors.has(ancestor)) {
+        const info = await statIfPresent(join(root, ancestor))
+        checkedAncestors.set(ancestor, info)
+        if (info && !info.isDirectory()) refusals.push(`refusing to publish: ${ancestor} is not a directory`)
+      }
+      const info = checkedAncestors.get(ancestor)
+      if (!info) break
+      if (!info.isDirectory()) return false
+    }
+    return true
+  }
 
   // Install the referenced assets before replacing either HTML entry point.
   const order = [...staged.keys()].filter(path => !pages.includes(path)).concat(pages.filter(path => staged.has(path)))
   for (const path of order) {
+    if (!await checkAncestors(path)) continue
     const target = join(root, path)
     const info = await statIfPresent(target)
     if (info && !info.isFile()) {
@@ -378,8 +379,8 @@ export async function publish(root, staged, current, { take = rename } = {}) {
       refusals.push(`refusing to replace ${path}: ${reason}`)
     }
   }
-  for (const path of current.keys()) {
-    if (staged.has(path) || !tracked.has(path)) continue
+  for (const path of removals) {
+    if (!await checkAncestors(path)) continue
     const target = join(root, path)
     const info = await statIfPresent(target)
     if (!info) continue
@@ -388,80 +389,92 @@ export async function publish(root, staged, current, { take = rename } = {}) {
     else refusals.push(`refusing to remove ${path}: it has uncommitted changes`)
   }
   if (refusals.length) throw new Error([...refusals, 'Commit or restore these files, then rebuild.'].join('\n'))
+  if (!steps.length) return null
 
-  if (steps.length) {
-    await mkdir(area, { recursive: true })
-    const pending = await mkdtemp(join(area, 'publish-'))
-    const incoming = join(pending, 'new')
-    const recovery = join(pending, 'kept')
-    try {
-      for (const { action, path } of steps) {
-        if (action === 'remove') continue
-        const source = join(incoming, path)
-        await mkdir(dirname(source), { recursive: true })
-        await writeFile(source, staged.get(path))
+  await mkdir(area, { recursive: true })
+  const pending = await mkdtemp(join(area, 'publish-'))
+  const incoming = join(pending, 'new')
+  const kept = `${stagingArea}/replaced-${basename(pending).slice('publish-'.length)}`
+  const recovery = resolve(root, kept)
+  const keptDirectories = new Set()
+  let moved = 0
+  try {
+    for (const { action, path } of steps) {
+      if (action === 'remove') continue
+      const source = join(incoming, path)
+      await mkdir(dirname(source), { recursive: true })
+      await writeFile(source, staged.get(path))
+    }
+    for (const { action, path } of steps) {
+      const target = join(root, path)
+      if (action !== 'remove') await mkdir(dirname(target), { recursive: true })
+      let taken
+      if (action !== 'create') {
+        if (!keptDirectories.size) {
+          await mkdir(recovery)
+          keptDirectories.add(recovery)
+        }
+        let parent = recovery
+        for (const part of path.split('/').slice(0, -1)) {
+          parent = join(parent, part)
+          keptDirectories.add(parent)
+        }
+        await mkdir(parent, { recursive: true })
+        taken = join(recovery, path)
+        try {
+          // Keep every original so late writes through open descriptors survive.
+          await take(target, taken)
+          moved++
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error
+          if (action === 'remove') continue
+          throw new Error(`refusing to replace ${path}: it changed during publish`)
+        }
+        let detail = ''
+        const unchanged = await matchesCommit(taken, committed.get(path)).catch(error => {
+          detail = ` (${error.message})`
+          return false
+        })
+        if (!unchanged) {
+          await link(taken, target).catch(() => {})
+          throw new Error(`refusing to ${action} ${path}: it changed during publish${detail}; its bytes are at ${taken}`)
+        }
       }
-      await mkdir(recovery)
-      for (const [index, { action, path }] of steps.entries()) {
-        const target = join(root, path)
-        if (action !== 'remove') await mkdir(dirname(target), { recursive: true })
-        let taken
-        if (action !== 'create') {
-          const saved = join(recovery, String(index))
-          try {
-            // A later save at the original path cannot change the file we check here.
-            await take(target, saved)
-            taken = saved
-          } catch (error) {
-            if (error.code !== 'ENOENT') throw error
-            if (action === 'remove') continue
-            throw new Error(`refusing to replace ${path}: it changed during publish`)
-          }
-        }
-        if (taken) {
-          let reason = 'it changed during publish'
-          try {
-            if (await heldOpen(taken)) reason = 'another program has it open'
-            else if (await matchesCommit(taken, committed.get(path))) reason = ''
-          } catch (error) {
-            reason += ` (${error.message})`
-          }
-          if (reason) {
-            let location = `; its bytes are at ${taken}`
-            try {
-              await link(taken, target)
-              await unlink(taken)
-              location = ''
-            } catch {}
-            throw new Error(`refusing to ${action} ${path}: ${reason}${location}`)
-          }
-        }
-        if (action !== 'remove') {
-          try {
-            await link(join(incoming, path), target)
-          } catch (error) {
-            const reason = error.code === 'EEXIST' ? 'a file appeared there during publish' : error.message
-            if (taken) throw new Error(`refusing to replace ${path}: ${reason}; the committed file is at ${taken}`)
-            throw new Error(`refusing to install ${path}: ${reason}`)
-          }
-        }
-        if (taken) await unlink(taken)
+      if (action === 'remove') continue
+      try {
+        await link(join(incoming, path), target)
+      } catch (error) {
+        const reason = error.code === 'EEXIST' ? 'a file appeared there during publish' : error.message
+        if (taken) throw new Error(`refusing to replace ${path}: ${reason}; the committed file is at ${taken}`)
+        throw new Error(`refusing to install ${path}: ${reason}`)
       }
-    } finally {
-      await rm(incoming, { recursive: true, force: true }).catch(() => {})
-      await rmdir(recovery).catch(() => {})
-      await rmdir(pending).catch(() => {})
+    }
+
+    const problems = []
+    for (const [path, expected] of staged) {
+      const bytes = await readFile(join(root, path)).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (!bytes) problems.push('Missing: ' + path)
+      else if (!bytes.equals(expected)) problems.push('Changed: ' + path)
+    }
+    for (const path of removals) {
+      if (await statIfPresent(join(root, path))) problems.push('Extra: ' + path)
+    }
+    if (problems.length) {
+      throw new Error(['the output changed during publish; rerun the build:', ...problems].join('\n'))
+    }
+  } catch (error) {
+    if (moved) error.message += `\nKept the replaced and removed files in ${kept}`
+    throw error
+  } finally {
+    await rm(incoming, { recursive: true, force: true }).catch(() => {})
+    await rmdir(pending).catch(() => {})
+    if (!moved) {
+      for (const directory of [...keptDirectories].reverse()) await rmdir(directory).catch(() => {})
     }
   }
-
-  const after = await inventory(root)
-  const kept = [...after.keys()].filter(path => !staged.has(path) && !tracked.has(path))
-  const allowedExtras = new Set(kept.map(path => 'Extra: ' + path))
-  const problems = differences(staged, after).filter(line => !allowedExtras.has(line))
-  if (problems.length) {
-    throw new Error(['the output changed during publish; rerun the build:', ...problems].join('\n'))
-  }
-  return kept
+  return moved ? kept : null
 }
 
 async function main(args) {
@@ -483,15 +496,17 @@ async function main(args) {
         abort.signal.throwIfAborted()
         const staged = await validateStaging(stage, join(root, 'kit/assets'))
         await writeStagingManifest(root)
-        const current = await inventory(root, undefined, path => {
-          if (path === 'index.html') throw new Error('Expected regular output file: ' + path)
-        })
-        abort.signal.throwIfAborted()
         if (check) {
+          const current = await inventory(root, undefined, path => {
+            if (path === 'index.html') throw new Error('Expected regular output file: ' + path)
+          })
+          abort.signal.throwIfAborted()
           const problems = differences(staged, current)
           if (problems.length) throw new Error(problems.join('\n'))
         } else {
-          for (const path of await publish(root, staged, current)) console.log('Kept untracked file: ' + path)
+          abort.signal.throwIfAborted()
+          const kept = await publish(root, staged)
+          if (kept) console.log(`Kept the replaced and removed files in ${kept}`)
         }
         console.log(`BUILD${check ? '-CHECK' : ''}: PASS (${staged.size} files)`)
       } finally {

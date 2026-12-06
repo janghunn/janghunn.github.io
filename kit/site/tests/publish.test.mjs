@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
-import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
 import { inventory, publish } from '../build.mjs'
 
 const area = 'kit/paper-kit/.astro'
@@ -68,21 +67,54 @@ function setEnv(t, name, value) {
   process.env[name] = value
 }
 
-async function pending(dir) {
-  const names = await readdir(join(dir, area)).catch(error => {
+async function areaEntries(dir) {
+  return readdir(join(dir, area)).catch(error => {
     if (error.code !== 'ENOENT') throw error
     return []
   })
-  return names.filter(name => name.startsWith('publish-'))
 }
 
-async function assertPlanningRefusal(dir, current, ...lines) {
+async function pending(dir) {
+  return (await areaEntries(dir)).filter(name => name.startsWith('publish-'))
+}
+
+async function replaced(dir) {
+  return (await areaEntries(dir)).filter(name => name.startsWith('replaced-'))
+}
+
+async function keptDirectory(dir) {
+  const names = await replaced(dir)
+  assert.equal(names.length, 1)
+  return join(area, names[0])
+}
+
+async function assertKeptError(dir, attempt, checkMessage) {
+  let message
+  await assert.rejects(attempt, error => {
+    message = error.message
+    return true
+  })
+  const kept = await keptDirectory(dir)
+  const suffix = `\nKept the replaced and removed files in ${kept}`
+  assert.ok(message.endsWith(suffix), message)
+  checkMessage(message.slice(0, -suffix.length), kept)
+  assert.deepEqual(await pending(dir), [])
+  return kept
+}
+
+function changedDuringPublish(dir, action, path) {
+  return (message, kept) => {
+    assert.equal(message, `refusing to ${action} ${path}: it changed during publish; its bytes are at ${join(dir, kept, path)}`)
+  }
+}
+
+async function assertPlanningRefusal(dir, ...lines) {
   const before = await inventory(dir)
-  await assert.rejects(publish(dir, staged, current), {
+  await assert.rejects(publish(dir, staged), {
     message: [...lines, 'Commit or restore these files, then rebuild.'].join('\n'),
   })
   assert.deepEqual(await inventory(dir), before)
-  assert.deepEqual(await pending(dir), [])
+  assert.deepEqual(await areaEntries(dir), [])
 }
 
 test('publish refuses every destination with uncommitted changes before touching output', async t => {
@@ -110,8 +142,7 @@ test('publish refuses every destination with uncommitted changes before touching
     await t.test(name, async t => {
       const dir = await fixture(t)
       await edit(dir)
-      const current = await inventory(dir)
-      await assertPlanningRefusal(dir, current, ...lines)
+      await assertPlanningRefusal(dir, ...lines)
     })
   }
 })
@@ -128,7 +159,7 @@ test('publish refuses a path whose index is unmerged', async t => {
   git(dir, ['read-tree', '-i', '-m', 'HEAD', ...trees])
   assert.equal(git(dir, ['ls-files', '-u', '--', 'index.html']).toString().trim().split('\n').length, 3)
   await writeFile(join(dir, 'index.html'), 'EN 1')
-  await assertPlanningRefusal(dir, await inventory(dir), 'refusing to replace index.html: it has uncommitted changes')
+  await assertPlanningRefusal(dir, 'refusing to replace index.html: it has uncommitted changes')
 })
 
 test('publish replaces committed output, creates nested assets and skips an identical retry', async t => {
@@ -136,17 +167,33 @@ test('publish replaces committed output, creates nested assets and skips an iden
   const output = new Map(staged).set('_astro/chunks/b.js', Buffer.alloc(0))
   const shared = join(dir, '_astro/shared.css')
   const { ino } = await lstat(shared)
-  assert.deepEqual(await publish(dir, output, await inventory(dir)), [])
+  const kept = await publish(dir, output)
+  assert.equal(kept, await keptDirectory(dir))
+  const originals = new Map(Object.entries(published).filter(([path]) => path !== '_astro/shared.css')
+    .map(([path, bytes]) => [path, Buffer.from(bytes)]))
+  assert.deepEqual(await inventory(join(dir, kept)), originals)
   assert.deepEqual(await inventory(dir), output)
   assert.equal((await lstat(shared)).ino, ino)
   assert.deepEqual(await pending(dir), [])
 
-  await rmdir(join(dir, area))
+  const entries = await areaEntries(dir)
   const page = join(dir, 'index.html')
   const before = await lstat(page)
-  assert.deepEqual(await publish(dir, output, await inventory(dir)), [])
+  assert.equal(await publish(dir, output), null)
   assert.equal((await lstat(page)).ino, before.ino)
+  assert.deepEqual(await areaEntries(dir), entries)
+})
+
+test('an unchanged publish and a create-only publish leave no recovery entries', async t => {
+  const dir = await fixture(t)
+  const output = await inventory(dir)
+  assert.equal(await publish(dir, output), null)
   await assert.rejects(lstat(join(dir, area)), { code: 'ENOENT' })
+
+  output.set('_astro/chunks/empty.js', Buffer.alloc(0))
+  assert.equal(await publish(dir, output), null)
+  assert.deepEqual(await inventory(dir), output)
+  assert.deepEqual(await areaEntries(dir), [])
 })
 
 test('publish hashes raw bytes in a SHA-256 repository with a tab and newline in the filename', async t => {
@@ -163,25 +210,24 @@ test('publish hashes raw bytes in a SHA-256 repository with a tab and newline in
   git(dir, ['add', '--', path])
   git(dir, ['commit', '-q', '-m', 'unusual filename'])
   const output = new Map(staged).set(path, Buffer.from('new'))
-  assert.deepEqual(await publish(dir, output, await inventory(dir)), [])
+  assert.equal(await publish(dir, output), await keptDirectory(dir))
   assert.deepEqual(await inventory(dir), output)
 })
 
 test('publish refuses a stale asset edited after inventory', async t => {
   const dir = await fixture(t)
-  const current = await inventory(dir)
+  await inventory(dir)
   await writeFile(join(dir, '_astro/old.js'), 'edited')
-  await assertPlanningRefusal(dir, current, 'refusing to remove _astro/old.js: it has uncommitted changes')
+  await assertPlanningRefusal(dir, 'refusing to remove _astro/old.js: it has uncommitted changes')
 })
 
 test('publish refuses non-regular replacements and removals discovered during planning', async t => {
   const dir = await fixture(t)
-  const current = await inventory(dir)
   for (const path of ['index.html', '_astro/old.js']) {
     await unlink(join(dir, path))
     await mkdir(join(dir, path))
   }
-  await assertPlanningRefusal(dir, current, 'refusing to replace index.html: it is not a regular file',
+  await assertPlanningRefusal(dir, 'refusing to replace index.html: it is not a regular file',
     'refusing to remove _astro/old.js: it is not a regular file')
   for (const path of ['index.html', '_astro/old.js']) assert.ok((await lstat(join(dir, path))).isDirectory())
 })
@@ -193,17 +239,15 @@ test('publish restores a stale asset edited immediately before take', async t =>
     if (path === stale) await writeFile(path, 'edited')
     await rename(path, saved)
   }
-  await assert.rejects(publish(dir, staged, await inventory(dir), { take }), {
-    message: 'refusing to remove _astro/old.js: it changed during publish',
-  })
+  const kept = await assertKeptError(dir, publish(dir, staged, { take }),
+    changedDuringPublish(dir, 'remove', '_astro/old.js'))
   assert.deepEqual(await inventory(dir), new Map(staged).set('_astro/old.js', Buffer.from('edited')))
-  assert.deepEqual(await pending(dir), [])
+  assert.equal(await readFile(join(dir, kept, '_astro/old.js'), 'utf8'), 'edited')
 })
 
 test('publish retains a taken edit when a newer file occupies the original path', async t => {
   const dir = await fixture(t)
   const stale = join(dir, '_astro/old.js')
-  let retained
   const take = async (path, saved) => {
     await rename(path, saved)
     if (path === stale) {
@@ -211,20 +255,14 @@ test('publish retains a taken edit when a newer file occupies the original path'
       await writeFile(path, 'newer')
     }
   }
-  await assert.rejects(publish(dir, staged, await inventory(dir), { take }), error => {
-    const match = /^refusing to remove _astro\/old\.js: it changed during publish; its bytes are at (.+)$/.exec(error.message)
-    assert.ok(match, error.message)
-    retained = match[1]
-    return true
-  })
+  const kept = await assertKeptError(dir, publish(dir, staged, { take }),
+    changedDuringPublish(dir, 'remove', '_astro/old.js'))
+  const retained = join(dir, kept, '_astro/old.js')
   assert.equal(await readFile(retained, 'utf8'), 'old assetedited')
   const current = await inventory(dir)
   assert.deepEqual(current, new Map(staged).set('_astro/old.js', Buffer.from('newer')))
-  const [name, ...others] = await pending(dir)
-  assert.deepEqual(others, [])
-  assert.ok(relative(join(dir, area, name), retained).startsWith('kept/'))
-  await assert.rejects(publish(dir, staged, current), {
-    message: `refusing to publish: an earlier publish left ${area}/${name}; restore or remove it by hand`,
+  await assert.rejects(publish(dir, staged), {
+    message: 'refusing to remove _astro/old.js: it has uncommitted changes\nCommit or restore these files, then rebuild.',
   })
   assert.deepEqual(await inventory(dir), current)
   assert.equal(await readFile(retained, 'utf8'), 'old assetedited')
@@ -236,24 +274,82 @@ test('publish restores an edit to the English page and leaves the Korean page al
     if (path === join(dir, 'index.html')) await writeFile(path, 'edited')
     await rename(path, saved)
   }
-  await assert.rejects(publish(dir, staged, await inventory(dir), { take }), {
-    message: 'refusing to replace index.html: it changed during publish',
-  })
+  const kept = await assertKeptError(dir, publish(dir, staged, { take }),
+    changedDuringPublish(dir, 'replace', 'index.html'))
   assert.equal(await readFile(join(dir, 'index.html'), 'utf8'), 'edited')
+  assert.equal(await readFile(join(dir, kept, 'index.html'), 'utf8'), 'edited')
   assert.equal(await readFile(join(dir, 'ko/index.html'), 'utf8'), 'KO 1')
-  assert.deepEqual(await pending(dir), [])
 })
 
-test('publish keeps unstaged output that HEAD does not track, including index additions', async t => {
+test('publish leaves readable, indexed and unreadable strays intact', async t => {
+  for (const [path, locked, indexed] of [
+    ['_astro/stray [한글].txt'],
+    ['_astro/added.js', null, true],
+    ['_astro/private.txt', '_astro/private.txt'],
+    ['_astro/locked/keep.txt', '_astro/locked'],
+  ]) {
+    await t.test(path, async t => {
+      if (locked && process.getuid?.() === 0) return t.skip('root can read mode 000 files and directories')
+      const dir = await fixture(t)
+      const target = join(dir, path)
+      const subject = join(dir, locked ?? path)
+      await mkdir(dirname(target), { recursive: true })
+      await writeFile(target, 'stray')
+      if (indexed) git(dir, ['add', '--', path])
+      const originalMode = (await lstat(subject)).mode & 0o777
+      if (locked) await chmod(subject, 0o000)
+      try {
+        assert.equal(await publish(dir, staged), await keptDirectory(dir))
+        assert.equal((await lstat(subject)).mode & 0o777, locked ? 0o000 : originalMode)
+      } finally {
+        if (locked) await chmod(subject, originalMode)
+      }
+      assert.equal(await readFile(target, 'utf8'), 'stray')
+      assert.deepEqual(await inventory(dir), new Map(staged).set(path, Buffer.from('stray')))
+      assert.deepEqual(await pending(dir), [])
+    })
+  }
+})
+
+test('publish refuses symlink and file ancestors before moving anything', async t => {
+  await t.test('symlink to an outside directory', async t => {
+    const dir = await fixture(t)
+    const outside = await temporary(t)
+    await writeFile(join(outside, 'new.js'), 'outside')
+    await rename(join(dir, '_astro'), join(dir, 'saved-astro'))
+    await symlink(outside, join(dir, '_astro'))
+    await assert.rejects(publish(dir, staged), {
+      message: 'refusing to publish: _astro is not a directory\nCommit or restore these files, then rebuild.',
+    })
+    assert.ok((await lstat(join(dir, '_astro'))).isSymbolicLink())
+    assert.deepEqual(await readdir(outside), ['new.js'])
+    assert.equal(await readFile(join(outside, 'new.js'), 'utf8'), 'outside')
+    assert.equal(await readFile(join(dir, 'fonts/a.txt'), 'utf8'), 'font 1')
+    assert.deepEqual(await areaEntries(dir), [])
+  })
+  await t.test('regular file in place of a directory', async t => {
+    const dir = await fixture(t)
+    await rename(join(dir, 'ko'), join(dir, 'saved-ko'))
+    await writeFile(join(dir, 'ko'), 'stray')
+    await assertPlanningRefusal(dir, 'refusing to publish: ko is not a directory')
+    assert.equal(await readFile(join(dir, 'ko'), 'utf8'), 'stray')
+  })
+})
+
+test('publish reports an interrupted run and its matching recovery directory', async t => {
   const dir = await fixture(t)
-  const stray = '_astro/stray [한글].txt'
-  const added = '_astro/added.js'
-  await writeFile(join(dir, stray), 'stray')
-  await writeFile(join(dir, added), 'added')
-  git(dir, ['add', '--', added])
-  assert.deepEqual(await publish(dir, staged, await inventory(dir)), [added, stray])
-  assert.deepEqual(await inventory(dir), new Map(staged).set(stray, Buffer.from('stray')).set(added, Buffer.from('added')))
-  assert.deepEqual(await pending(dir), [])
+  const interrupted = `${area}/publish-abc123`
+  const kept = `${area}/replaced-abc123`
+  const message = `refusing to publish: an earlier publish left ${interrupted}; restore or remove it by hand`
+  const before = await inventory(dir)
+  await mkdir(join(dir, interrupted), { recursive: true })
+  await assert.rejects(publish(dir, staged), { message })
+  await mkdir(join(dir, kept))
+  await writeFile(join(dir, kept, 'index.html'), 'retained')
+  await assert.rejects(publish(dir, staged), { message: `${message}; the files it moved are in ${kept}` })
+  assert.deepEqual(await inventory(dir), before)
+  assert.equal(await readFile(join(dir, kept, 'index.html'), 'utf8'), 'retained')
+  assert.deepEqual(await pending(dir), ['publish-abc123'])
 })
 
 test('publish refuses to install a new asset over a file that appeared after planning', async t => {
@@ -262,18 +358,17 @@ test('publish refuses to install a new asset over a file that appeared after pla
     if (path === join(dir, 'fonts/a.txt')) await writeFile(join(dir, '_astro/new.js'), 'other')
     await rename(path, saved)
   }
-  await assert.rejects(publish(dir, staged, await inventory(dir), { take }), {
-    message: 'refusing to install _astro/new.js: a file appeared there during publish',
+  const kept = await assertKeptError(dir, publish(dir, staged, { take }), message => {
+    assert.equal(message, 'refusing to install _astro/new.js: a file appeared there during publish')
   })
   assert.equal(await readFile(join(dir, '_astro/new.js'), 'utf8'), 'other')
   assert.equal(await readFile(join(dir, 'index.html'), 'utf8'), 'EN 1')
-  assert.deepEqual(await pending(dir), [])
+  assert.equal(await readFile(join(dir, kept, 'fonts/a.txt'), 'utf8'), 'font 1')
 })
 
 test('publish preserves both files when a save follows a take for replacement', async t => {
   const dir = await fixture(t)
   const font = join(dir, 'fonts/a.txt')
-  let retained
   const take = async (path, saved) => {
     await rename(path, saved)
     if (path === font) {
@@ -281,49 +376,44 @@ test('publish preserves both files when a save follows a take for replacement', 
     }
   }
   const before = await inventory(dir)
-  await assert.rejects(publish(dir, staged, before, { take }), error => {
-    const match = /^refusing to replace fonts\/a\.txt: a file appeared there during publish; the committed file is at (.+)$/.exec(error.message)
-    assert.ok(match, error.message)
-    retained = match[1]
-    return true
+  const kept = await assertKeptError(dir, publish(dir, staged, { take }), (message, kept) => {
+    assert.equal(message, `refusing to replace fonts/a.txt: a file appeared there during publish; the committed file is at ${join(dir, kept, 'fonts/a.txt')}`)
   })
-  assert.equal(await readFile(retained, 'utf8'), 'font 1')
+  assert.equal(await readFile(join(dir, kept, 'fonts/a.txt'), 'utf8'), 'font 1')
   assert.deepEqual(await inventory(dir), before.set('fonts/a.txt', Buffer.from('newer')))
-  assert.equal((await pending(dir)).length, 1)
 })
 
 test('publish reports link failures and keeps any taken original', async t => {
   for (const [action, path] of [['replace', 'fonts/a.txt'], ['install', '_astro/new.js']]) {
     await t.test(action, async t => {
       const dir = await fixture(t)
-      let savedFont
       const take = async (target, saved) => {
+        const names = await pending(dir)
+        assert.equal(names.length, 1)
         await rename(target, saved)
-        savedFont = saved
-        await unlink(join(dirname(dirname(saved)), 'new', path))
+        await unlink(join(dir, area, names[0], 'new', path))
       }
       const current = await inventory(dir)
-      await assert.rejects(publish(dir, staged, current, { take }), error => {
-        assert.ok(error.message.startsWith(`refusing to ${action} ${path}: ENOENT:`), error.message)
-        if (action === 'replace') assert.ok(error.message.endsWith(`; the committed file is at ${savedFont}`))
-        return true
+      const kept = await assertKeptError(dir, publish(dir, staged, { take }), (message, kept) => {
+        assert.ok(message.startsWith(`refusing to ${action} ${path}: ENOENT:`), message)
+        if (action === 'replace') assert.ok(message.endsWith(`; the committed file is at ${join(dir, kept, path)}`))
       })
+      assert.equal(await readFile(join(dir, kept, 'fonts/a.txt'), 'utf8'), 'font 1')
       if (action === 'replace') {
-        assert.equal(await readFile(savedFont, 'utf8'), 'font 1')
         current.delete(path)
       } else {
         current.set('fonts/a.txt', staged.get('fonts/a.txt'))
       }
       assert.deepEqual(await inventory(dir), current)
-      assert.equal((await pending(dir)).length, action === 'replace' ? 1 : 0)
     })
   }
 })
 
-test('publish checks for a changed skipped file and a recreated stale asset, and keeps a late stray', async t => {
+test('publish checks staged and tracked paths and keeps a late stray', async t => {
   for (const [path, difference] of [
     ['_astro/shared.css', 'Changed'],
     ['_astro/old.js', 'Extra'],
+    ['_astro/new.js', 'Missing'],
     ['_astro/late.js', null],
   ]) {
     await t.test(path, async t => {
@@ -332,18 +422,22 @@ test('publish checks for a changed skipped file and a recreated stale asset, and
       const target = join(dir, path)
       const take = async (path, saved) => {
         await rename(path, saved)
-        if (path === trigger) await writeFile(target, 'edited')
+        if (path === trigger) {
+          if (difference === 'Missing') await unlink(target)
+          else await writeFile(target, 'edited')
+        }
       }
-      const attempt = publish(dir, staged, await inventory(dir), { take })
+      const attempt = publish(dir, staged, { take })
       if (difference) {
-        await assert.rejects(attempt, {
-          message: `the output changed during publish; rerun the build:\n${difference}: ${path}`,
+        await assertKeptError(dir, attempt, message => {
+          assert.equal(message, `the output changed during publish; rerun the build:\n${difference}: ${path}`)
         })
       } else {
-        assert.deepEqual(await attempt, [path])
+        assert.equal(await attempt, await keptDirectory(dir))
         assert.deepEqual(await inventory(dir), new Map(staged).set(path, Buffer.from('edited')))
       }
-      assert.equal(await readFile(target, 'utf8'), 'edited')
+      if (difference === 'Missing') await assert.rejects(lstat(target), { code: 'ENOENT' })
+      else assert.equal(await readFile(target, 'utf8'), 'edited')
       assert.deepEqual(await pending(dir), [])
     })
   }
@@ -363,7 +457,7 @@ test('publish refuses to recreate a tracked or indexed file deleted before plann
     await t.test(name, async t => {
       const dir = await fixture(t)
       await remove(dir)
-      await assertPlanningRefusal(dir, await inventory(dir), `refusing to replace ${path}: it has uncommitted changes`)
+      await assertPlanningRefusal(dir, `refusing to replace ${path}: it has uncommitted changes`)
       await assert.rejects(lstat(join(dir, path)), { code: 'ENOENT' })
     })
   }
@@ -372,13 +466,15 @@ test('publish refuses to recreate a tracked or indexed file deleted before plann
 test('publish proceeds when a removal disappears before the take', async t => {
   const dir = await fixture(t)
   const vanished = join(dir, '_astro/old.js')
+  const output = await inventory(dir)
+  output.delete('_astro/old.js')
   const take = async (path, saved) => {
     if (path === vanished) await unlink(path)
     await rename(path, saved)
   }
-  assert.deepEqual(await publish(dir, staged, await inventory(dir), { take }), [])
-  assert.deepEqual(await inventory(dir), staged)
-  assert.deepEqual(await pending(dir), [])
+  assert.equal(await publish(dir, output, { take }), null)
+  assert.deepEqual(await inventory(dir), output)
+  assert.deepEqual(await areaEntries(dir), [])
 })
 
 test('publish refuses to recreate a replacement that disappears before the take', async t => {
@@ -389,16 +485,16 @@ test('publish refuses to recreate a replacement that disappears before the take'
     await rename(path, saved)
   }
   const current = await inventory(dir)
-  await assert.rejects(publish(dir, staged, current, { take }), {
+  await assert.rejects(publish(dir, staged, { take }), {
     message: 'refusing to replace fonts/a.txt: it changed during publish',
   })
   current.delete('fonts/a.txt')
   assert.deepEqual(await inventory(dir), current)
   await assert.rejects(lstat(vanished), { code: 'ENOENT' })
-  assert.deepEqual(await pending(dir), [])
+  assert.deepEqual(await areaEntries(dir), [])
 })
 
-test('publish preserves files held open before or during publish', async t => {
+test('writes through descriptors held open during publish land in the kept originals', async t => {
   for (const [action, path, alreadyOpen] of [
     ['remove', '_astro/old.js', false],
     ['replace', 'index.html', false],
@@ -408,89 +504,24 @@ test('publish preserves files held open before or during publish', async t => {
       const dir = await fixture(t)
       const target = join(dir, path)
       let handle
+      let kept
       const take = async (file, saved) => {
         if (file === target && !handle) handle = await open(file, 'r+')
         await rename(file, saved)
       }
       try {
         if (alreadyOpen) handle = await open(target, 'r+')
-        await assert.rejects(publish(dir, staged, await inventory(dir), { take }), {
-          message: `refusing to ${action} ${path}: another program has it open`,
-        })
+        kept = await publish(dir, staged, { take })
+        assert.equal(kept, await keptDirectory(dir))
         await handle.write('late edit', 0)
       } finally {
         await handle?.close()
       }
-      assert.ok((await readFile(target, 'utf8')).startsWith('late edit'))
+      assert.ok((await readFile(join(dir, kept, path), 'utf8')).startsWith('late edit'))
+      if (action === 'remove') await assert.rejects(lstat(target), { code: 'ENOENT' })
+      else assert.deepEqual(await readFile(target), staged.get(path))
       assert.deepEqual(await pending(dir), [])
     })
-  }
-})
-
-test('publish preserves a stale asset with a shared writable mapping in another process', async t => {
-  const dir = await fixture(t)
-  const stale = join(dir, '_astro/old.js')
-  const ready = join(dir, 'mapped')
-  const go = join(dir, 'write-mapping')
-  const log = join(dir, 'mapping.log')
-  const script = `
-import mmap, sys, time
-from pathlib import Path
-
-path, ready, go = map(Path, sys.argv[1:])
-with path.open('r+b') as file:
-    mapping = mmap.mmap(file.fileno(), 0)
-with mapping:
-    ready.touch()
-    deadline = time.monotonic() + 20
-    while not go.exists():
-        if time.monotonic() >= deadline:
-            sys.exit('timed out waiting to write the mapping')
-        time.sleep(0.01)
-    mapping[0:1] = b'X'
-    mapping.flush()
-`
-  let child
-  let exited
-  const take = async (path, saved) => {
-    if (path === stale) {
-      const output = await open(log, 'w')
-      try {
-        child = spawn('python3', ['-c', script, path, ready, go], { stdio: ['ignore', output.fd, output.fd] })
-        exited = new Promise(resolve => {
-          child.once('exit', (code, signal) => resolve({ code, signal }))
-          child.once('error', error => resolve({ error }))
-        })
-      } finally {
-        await output.close()
-      }
-      const deadline = Date.now() + 20_000
-      while (true) {
-        const state = await lstat(ready).catch(error => {
-          if (error.code !== 'ENOENT') throw error
-        })
-        if (state) break
-        assert.ok(Date.now() < deadline, 'timed out waiting for the writable mapping')
-        const result = await Promise.race([exited, delay(10)])
-        if (result) throw result.error ?? new Error(await readFile(log, 'utf8'))
-      }
-    }
-    await rename(path, saved)
-  }
-  try {
-    await assert.rejects(publish(dir, staged, await inventory(dir), { take }), {
-      message: 'refusing to remove _astro/old.js: another program has it open',
-    })
-    await writeFile(go, '')
-    const result = await exited
-    assert.equal(result.code, 0, result.error?.message ?? await readFile(log, 'utf8'))
-    assert.equal(await readFile(stale, 'utf8'), 'Xld asset')
-    assert.deepEqual(await pending(dir), [])
-  } finally {
-    if (child) {
-      child.kill()
-      await exited
-    }
   }
 })
 
@@ -498,10 +529,10 @@ test('publish propagates a failed take and can retry after the cause clears', as
   const dir = await fixture(t)
   const current = await inventory(dir)
   const error = Object.assign(new Error('permission denied'), { code: 'EACCES' })
-  await assert.rejects(publish(dir, staged, current, { take: async () => { throw error } }), actual => actual === error)
+  await assert.rejects(publish(dir, staged, { take: async () => { throw error } }), actual => actual === error)
   assert.deepEqual(await inventory(dir), current)
-  assert.deepEqual(await pending(dir), [])
-  assert.deepEqual(await publish(dir, staged, await inventory(dir)), [])
+  assert.deepEqual(await areaEntries(dir), [])
+  assert.equal(await publish(dir, staged), await keptDirectory(dir))
   assert.deepEqual(await inventory(dir), staged)
 })
 
@@ -517,10 +548,13 @@ test('publish restores a taken file when verifying its bytes fails', async t => 
     if (path === font) await chmod(saved, 0o000)
   }
   try {
-    await assert.rejects(publish(dir, staged, await inventory(dir), { take }), {
-      message: /^refusing to replace fonts\/a\.txt: it changed during publish \(EACCES.+\)$/,
+    const kept = await assertKeptError(dir, publish(dir, staged, { take }), (message, kept) => {
+      const [reason, location] = message.split('; its bytes are at ')
+      assert.match(reason, /^refusing to replace fonts\/a\.txt: it changed during publish \(EACCES.*\)$/)
+      assert.equal(location, join(dir, kept, 'fonts/a.txt'))
     })
     assert.equal((await lstat(font)).mode & 0o777, 0o000)
+    assert.equal((await lstat(join(dir, kept, 'fonts/a.txt'))).mode & 0o777, 0o000)
   } finally {
     await chmod(font, 0o644)
   }
@@ -533,7 +567,7 @@ test('publish refuses to write outside a Git repository', async t => {
   setEnv(t, 'GIT_CEILING_DIRECTORIES', dirname(dir))
   await writeFile(join(dir, 'index.html'), 'EN 1')
   const current = await inventory(dir)
-  await assert.rejects(publish(dir, staged, current), { message: /^refusing to publish: cannot read the last commit: .+/ })
+  await assert.rejects(publish(dir, staged), { message: /^refusing to publish: cannot read the last commit: .+/ })
   assert.deepEqual(await inventory(dir), current)
   assert.deepEqual(await pending(dir), [])
 })
@@ -546,13 +580,13 @@ test('publish uses the real index despite an inherited GIT_INDEX_FILE', async t 
   const alternate = join(await temporary(t), 'index')
   git(dir, ['read-tree', 'HEAD'], { ...fixtureGitEnv(), GIT_INDEX_FILE: alternate })
   setEnv(t, 'GIT_INDEX_FILE', alternate)
-  await assertPlanningRefusal(dir, await inventory(dir), 'refusing to replace index.html: it has uncommitted changes')
+  await assertPlanningRefusal(dir, 'refusing to replace index.html: it has uncommitted changes')
 })
 
 test('publish ignores an inherited case-insensitive Git pathspec setting', async t => {
   const dir = await fixture(t)
   setEnv(t, 'GIT_ICASE_PATHSPECS', '1')
-  assert.deepEqual(await publish(dir, staged, await inventory(dir)), [])
+  assert.equal(await publish(dir, staged), await keptDirectory(dir))
   assert.deepEqual(await inventory(dir), staged)
   assert.deepEqual(await pending(dir), [])
 })
@@ -574,7 +608,7 @@ test('publish never treats a lossy Git filename as its UTF-8 alias', async t => 
   git(dir, ['add', '-A'])
   git(dir, ['commit', '-q', '-m', 'invalid UTF-8 filename'])
   await writeFile(join(dir, alias), 'same')
-  assert.deepEqual(await publish(dir, staged, await inventory(dir)), [alias])
+  assert.equal(await publish(dir, staged), await keptDirectory(dir))
   assert.equal(await readFile(raw, 'utf8'), 'same')
   assert.deepEqual(await inventory(dir), new Map(staged).set(alias, Buffer.from('same')))
   assert.deepEqual(await pending(dir), [])
