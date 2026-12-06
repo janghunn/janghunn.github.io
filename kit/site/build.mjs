@@ -275,9 +275,8 @@ function committedOutput(root) {
       if (end < 0 || tab < 0 || tab >= end) throw new Error('unexpected Git output')
       const rawPath = bytes.subarray(tab + 1, end)
       const path = rawPath.toString('utf8')
-      if (rawPath.equals(Buffer.from(path))) {
-        yield [path, bytes.toString('ascii', start, tab).split(' ')]
-      }
+      // A lossy name yields no path, so it never stands for its UTF-8 alias.
+      yield [rawPath.equals(Buffer.from(path)) ? path : undefined, bytes.toString('ascii', start, tab).split(' '), rawPath]
       start = end + 1
     }
   }
@@ -291,11 +290,15 @@ function committedOutput(root) {
 
     const index = new Map()
     for (const [path, [mode, oid, stage]] of records(git(['ls-files', '-s', '-z']))) {
+      if (path === undefined) continue
       index.set(path, !index.has(path) && stage === '0' ? { mode, oid } : null)
     }
     const tracked = new Set()
+    const trackedNames = []
     const committed = new Map()
-    for (const [path, [mode, type, oid]] of records(git(['ls-tree', '-r', '-z', 'HEAD']))) {
+    for (const [path, [mode, type, oid], rawPath] of records(git(['ls-tree', '-r', '-z', 'HEAD']))) {
+      trackedNames.push(rawPath)
+      if (path === undefined) continue
       tracked.add(path)
       const entry = index.get(path)
       if (type === 'blob' && (mode === '100644' || mode === '100755') &&
@@ -303,7 +306,7 @@ function committedOutput(root) {
         committed.set(path, { mode, oid })
       }
     }
-    return { tracked, indexed: new Set(index.keys()), committed }
+    return { tracked, trackedNames, indexed: new Set(index.keys()), committed }
   } catch (error) {
     const message = error.stderr?.toString().trim() || error.message
     throw new Error('refusing to publish: cannot read the last commit: ' + message.split('\n')[0], { cause: error })
@@ -376,9 +379,9 @@ export async function publish(root, staged, { take = rename, beforeFinalCheck = 
     }
   }
   const unlisted = await checkOutputTrees(root)
-  const { tracked, indexed, committed } = committedOutput(root)
-  // A folder that cannot be listed may hide a .git entry or a link on the way to a file publish changes.
-  const outputNames = [...staged.keys(), ...tracked].map(path => Buffer.from(path))
+  const { tracked, trackedNames, indexed, committed } = committedOutput(root)
+  // A folder that cannot be listed may hide a .git entry or a link beside a published or committed file.
+  const outputNames = [...staged.keys()].map(path => Buffer.from(path)).concat(trackedNames)
   for (const { path, code } of unlisted) {
     const folder = Buffer.concat([path, Buffer.from('/')])
     if (outputNames.some(name => name.subarray(0, folder.length).equals(folder))) {

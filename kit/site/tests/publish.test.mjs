@@ -416,6 +416,22 @@ test('publish refuses a folder it cannot list that holds published or committed 
       output: new Map(staged).set('_astro/chunks/new.js', Buffer.from('new chunk')),
     },
     {
+      name: 'nested checkout beside a committed file with a non-UTF-8 name',
+      folder: '_astro/chunks',
+      arrange: async dir => {
+        await mkdir(join(dir, '_astro/chunks'))
+        const path = Buffer.concat([Buffer.from(join(dir, '_astro/chunks') + '/'), Buffer.from([0xff]), Buffer.from('.js')])
+        await writeFile(path, 'gone')
+        git(dir, ['add', '-A'])
+        git(dir, ['commit', '-q', '-m', 'raw chunk'])
+        git(dir, ['init', '-q', '_astro/chunks'])
+      },
+      check: async dir => {
+        const path = Buffer.concat([Buffer.from(join(dir, '_astro/chunks') + '/'), Buffer.from([0xff]), Buffer.from('.js')])
+        assert.equal(await readFile(path, 'utf8'), 'gone')
+      },
+    },
+    {
       name: 'link in a folder that can be listed but not entered',
       folder: 'ko',
       mode: 0o600,
