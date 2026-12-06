@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
-import { cp, link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
-import { clearStaging, inspectStaging, inventory, publish } from '../build.mjs'
+import { clearStaging, inspectStaging, inventory } from '../build.mjs'
 import { checkVendor, root, withSiteLock } from '../vendor.mjs'
 
 function run(directory, output, ...args) {
@@ -180,17 +180,6 @@ test('build cleanup refuses a leftover quarantine and leaves staging in place', 
   assert.equal(await readFile(join(kit, path, 'keep'), 'utf8'), 'keep')
 })
 
-test('build cleanup refuses a leftover publication quarantine', async t => {
-  const { dir, kit } = await staging(t)
-  const path = '.astro/replaced-interrupted'
-  await mkdir(join(kit, path))
-  await writeFile(join(kit, path, '0'), 'keep')
-  const result = run(dir, dir, 'kit/site/build.mjs', '--check')
-  assert.equal(result.status, 1, result.output)
-  assert.ok(result.output.includes(`BUILD: refusing to build: an interrupted cleanup left kit/paper-kit/${path}; restore or remove it by hand`), result.output)
-  assert.equal(await readFile(join(kit, path, '0'), 'utf8'), 'keep')
-})
-
 test('build cleanup refuses when public changes after inspection', async t => {
   for (const change of ['appeared', 'new sibling', 'replaced']) {
     await t.test(change, async t => {
@@ -362,165 +351,6 @@ test('build cleanup accepts staged font and CSS bytes, temporary files and a pre
   await clearStaging(dir, await inspectStaging(dir))
   for (const path of stagingPaths) await assert.rejects(lstat(join(kit, path)), { code: 'ENOENT' })
   await assertStaged(kit, new Map())
-})
-
-test('publish protects untracked or modified stale files before installing any pages', async t => {
-  const dir = await fixture(t)
-  const kit = join(dir, 'kit/paper-kit')
-  await mkdir(join(kit, '.astro'))
-  const tracked = 'fonts/OFL-Geist.txt'
-  const untracked = 'fonts/OFL-Geist.t?t'
-  const protectedFile = 'fonts/SHA256SUMS'
-  const staged = new Map([['index.html', Buffer.from('new EN')], ['ko/index.html', Buffer.from('new KO')]])
-  for (const path of [...staged.keys(), tracked, protectedFile]) {
-    const target = join(dir, path)
-    await mkdir(dirname(target), { recursive: true })
-    const bytes = execFileSync('git', ['-C', dir, 'show', ':' + path], { stdio: ['ignore', 'pipe', 'pipe'] })
-    await writeFile(target, bytes)
-  }
-  // The tracked file has the same bytes as the untracked path matching its pathspec.
-  await cp(join(dir, tracked), join(dir, untracked))
-  await writeFile(join(dir, protectedFile), 'modified')
-  for (const path of [untracked, protectedFile]) {
-    const current = await inventory(dir)
-    await assert.rejects(publish(dir, staged, current), { message: 'refusing to remove unrecognized published file: ' + path })
-    assert.deepEqual(await inventory(dir), current)
-    if (path === untracked) {
-      await rm(join(dir, path))
-      await writeFile(join(kit, '.astro/published-manifest.json'), '{ malformed')
-    }
-  }
-  await cp(join(root, protectedFile), join(dir, protectedFile))
-  await publish(dir, staged, await inventory(dir))
-  assert.deepEqual(await inventory(dir), staged)
-})
-
-test('publish removes untracked assets from its previous build and protects local edits', async t => {
-  const dir = await fixture(t)
-  const area = join(dir, 'kit/paper-kit/.astro')
-  await mkdir(area)
-  const manifest = join(area, 'published-manifest.json')
-  const firstAsset = '_astro/first [한글].css'
-  const secondAsset = '_astro/second.css'
-  const first = new Map([
-    ['index.html', Buffer.from('first EN')], ['ko/index.html', Buffer.from('first KO')],
-    [firstAsset, Buffer.from('first CSS')],
-  ])
-  const second = new Map([
-    ['index.html', Buffer.from('second EN')], ['ko/index.html', Buffer.from('second KO')],
-    [secondAsset, Buffer.from('second CSS')],
-  ])
-  await publish(dir, first, await inventory(dir))
-  await publish(dir, second, await inventory(dir))
-  assert.deepEqual(await inventory(dir), second)
-  const beforeRetry = await lstat(join(dir, secondAsset))
-  await publish(dir, second, await inventory(dir))
-  assert.equal((await lstat(join(dir, secondAsset))).ino, beforeRetry.ino)
-  const recorded = await readFile(manifest, 'utf8')
-  assert.deepEqual(JSON.parse(recorded), Object.fromEntries([...second].map(([path, bytes]) =>
-    [path, createHash('sha256').update(bytes).digest('hex')])))
-
-  const scanned = await inventory(dir)
-  await writeFile(join(dir, secondAsset), 'local edit')
-  const edited = await inventory(dir)
-  await assert.rejects(publish(dir, first, scanned), { message: 'refusing to remove unrecognized published file: ' + secondAsset })
-  assert.deepEqual(await inventory(dir), edited)
-  assert.equal(await readFile(manifest, 'utf8'), recorded)
-
-  await writeFile(join(dir, secondAsset), second.get(secondAsset))
-  await publish(dir, first, await inventory(dir))
-  assert.deepEqual(await inventory(dir), first)
-  assert.deepEqual(await readdir(area), ['published-manifest.json'])
-})
-
-test('publish refuses to replace a locally edited tracked font', async t => {
-  const dir = await fixture(t)
-  await mkdir(join(dir, 'kit/paper-kit/.astro'))
-  const tracked = 'fonts/OFL-Geist.txt'
-  await mkdir(join(dir, 'fonts'))
-  await writeFile(join(dir, tracked), 'local edit')
-  const staged = new Map([['index.html', Buffer.from('EN')], ['ko/index.html', Buffer.from('KO')],
-    [tracked, await readFile(join(root, tracked))]])
-  const current = await inventory(dir)
-  await assert.rejects(publish(dir, staged, current), {
-    message: 'refusing to overwrite unrecognized published file: ' + tracked,
-  })
-  assert.deepEqual(await inventory(dir), current)
-})
-
-test('publish restores quarantined files when a vouched file changes before moving', async t => {
-  const dir = await fixture(t)
-  const area = join(dir, 'kit/paper-kit/.astro')
-  await mkdir(area)
-  const original = new Map([['index.html', Buffer.from('EN')], ['ko/index.html', Buffer.from('KO')]])
-  const changed = new Map([['index.html', Buffer.from('new EN')], ['ko/index.html', Buffer.from('new KO')]])
-  await publish(dir, original, await inventory(dir))
-  const current = await inventory(dir)
-  await assert.rejects(publish(dir, changed, current, {
-    async movePublished(from, to) {
-      if (from === join(dir, 'ko/index.html')) await writeFile(from, 'concurrent edit')
-      await rename(from, to)
-    },
-  }), /refusing to overwrite .*ko\/index\.html.*changed/)
-  original.set('ko/index.html', Buffer.from('concurrent edit'))
-  assert.deepEqual(await inventory(dir), original)
-  assert.deepEqual(await readdir(area), ['published-manifest.json'])
-})
-
-test('publish leaves a recovery copy if rollback would overwrite a concurrent file', async t => {
-  const dir = await fixture(t)
-  const area = join(dir, 'kit/paper-kit/.astro')
-  await mkdir(area)
-  const original = new Map([['index.html', Buffer.from('EN')], ['ko/index.html', Buffer.from('KO')]])
-  const changed = new Map([['index.html', Buffer.from('new EN')], ['ko/index.html', Buffer.from('new KO')]])
-  await publish(dir, original, await inventory(dir))
-  const occupied = join(dir, 'index.html')
-  const publishing = publish(dir, changed, await inventory(dir), {
-    async movePublished(from, to) {
-      if (from === join(dir, 'ko/index.html')) {
-        await writeFile(occupied, 'concurrent English', { flag: 'wx' })
-        await writeFile(from, 'concurrent Korean')
-      }
-      await rename(from, to)
-    },
-  })
-  await assert.rejects(publishing, /refusing to overwrite .*ko\/index\.html.*changed/)
-  const quarantine = (await readdir(area)).find(name => name.startsWith('replaced-'))
-  assert.ok(quarantine)
-  const held = join(area, quarantine, '0')
-  await assert.rejects(publishing, error => error.message.includes(`could not restore ${held} to ${occupied}: original path is occupied`))
-  assert.deepEqual(await readFile(held), original.get('index.html'))
-  assert.equal(await readFile(occupied, 'utf8'), 'concurrent English')
-  assert.equal(await readFile(join(dir, 'ko/index.html'), 'utf8'), 'concurrent Korean')
-})
-
-test('publish preserves a competing new file and keeps verified recovery copies', async t => {
-  const dir = await fixture(t)
-  const area = join(dir, 'kit/paper-kit/.astro')
-  await mkdir(area)
-  const original = new Map([['index.html', Buffer.from('EN')], ['ko/index.html', Buffer.from('KO')],
-    ['_astro/old.css', Buffer.from('old asset')]])
-  const conflict = '_astro/new.css'
-  const staged = new Map([['index.html', Buffer.from('new EN')], ['ko/index.html', Buffer.from('new KO')],
-    [conflict, Buffer.from('new asset')]])
-  await publish(dir, original, await inventory(dir))
-  const manifest = await readFile(join(area, 'published-manifest.json'), 'utf8')
-  await assert.rejects(publish(dir, staged, await inventory(dir), {
-    async linkPublished(from, to) {
-      if (to === join(dir, conflict)) await writeFile(to, 'competing asset', { flag: 'wx' })
-      await link(from, to)
-    },
-  }), /_astro\/new\.css.*replaced-/)
-  assert.equal(await readFile(join(dir, conflict), 'utf8'), 'competing asset')
-  const quarantine = (await readdir(area)).find(name => name.startsWith('replaced-'))
-  assert.ok(quarantine)
-  const kept = join(area, quarantine)
-  const paths = JSON.parse(await readFile(join(kept, 'paths.json'), 'utf8'))
-  assert.deepEqual(new Set(paths), new Set(original.keys()))
-  for (const [name, path] of paths.entries()) {
-    assert.deepEqual(await readFile(join(kept, String(name))), original.get(path))
-  }
-  assert.equal(await readFile(join(area, 'published-manifest.json'), 'utf8'), manifest)
 })
 
 test('site lock serializes checks and releases after a failure', async t => {

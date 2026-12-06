@@ -1,6 +1,6 @@
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { link, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,7 +17,6 @@ const publicPath = kitPath + '/public'
 const stagingPaths = ['public/fonts', '.generated']
 const stagingArea = kitPath + '/.astro'
 const stagingManifest = stagingArea + '/staging-manifest.json'
-const publishedManifest = stagingArea + '/published-manifest.json'
 const stagedCss = '.generated/fonts.css'
 const temporaryName = /^\.(.+)\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -64,7 +63,7 @@ async function stagingFiles(directory, path, hash = hashFile) {
 export async function inspectStaging(root) {
   const area = join(root, stagingArea)
   if (await statIfPresent(area)) {
-    const leftover = (await readdir(area)).find(name => name.startsWith('clear-') || name.startsWith('replaced-'))
+    const leftover = (await readdir(area)).find(name => name.startsWith('clear-'))
     if (leftover) {
       throw new Error(`refusing to build: an interrupted cleanup left ${stagingArea}/${leftover}; restore or remove it by hand`)
     }
@@ -131,12 +130,7 @@ async function restoreMoved(moved) {
   for (const { original, quarantine } of moved) {
     try {
       if (await statIfPresent(original)) throw new Error('original path is occupied')
-      if ((await lstat(quarantine)).isDirectory()) {
-        await rename(quarantine, original)
-      } else {
-        await link(quarantine, original)
-        await unlink(quarantine)
-      }
+      await rename(quarantine, original)
     } catch (error) {
       retained.push(`could not restore ${quarantine} to ${original}: ${error.message}`)
     }
@@ -266,106 +260,28 @@ function build(stage, lock) {
   })
 }
 
-async function trackedAndUnmodified(root, path, bytes, gitInput) {
-  const options = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+async function publish(staged, current) {
+  const pending = await mkdtemp(join(root, 'kit/paper-kit/.astro/publish-'))
   try {
-    const entry = execFileSync('git', ['-C', root, '--literal-pathspecs', 'ls-files', '-s', '-z', '--', path], options)
-    const match = /^100(?:644|755) ([0-9a-f]+) 0\t/.exec(entry)
-    if (!match || entry.slice(match[0].length) !== path + '\0') return false
-    // Hash the same bytes we will verify after the move. A file descriptor also works without socket-backed pipes.
-    await writeFile(gitInput, bytes)
-    const input = await open(gitInput, 'r')
-    try {
-      return execFileSync('git', ['-C', root, 'hash-object', '--stdin', '--path=' + path], {
-        ...options, stdio: [input.fd, 'pipe', 'pipe'],
-      }).trim() === match[1]
-    } finally {
-      await input.close()
-    }
-  } catch (error) {
-    return false
-  }
-}
-
-export async function publish(root, staged, current, { movePublished = rename, linkPublished = link } = {}) {
-  const manifestPath = join(root, publishedManifest)
-  const manifest = await readManifest(manifestPath)
-  const pending = await mkdtemp(join(root, stagingArea, 'publish-'))
-  const recovery = join(root, stagingArea, 'replaced-' + randomUUID())
-  try {
-    const installs = new Map(staged)
-    const vouched = new Map()
-    for (const path of current.keys()) {
-      const original = join(root, path)
-      const action = staged.has(path) ? 'overwrite' : 'remove'
-      const refused = `refusing to ${action} unrecognized published file: ${path}`
-      if (!(await statIfPresent(original))?.isFile()) throw new Error(refused)
-      const bytes = await readFile(original)
-      if (staged.get(path)?.equals(bytes)) {
-        installs.delete(path)
-        continue
-      }
-      const hash = digest(bytes)
-      if (hash !== manifest?.[path] && !await trackedAndUnmodified(root, path, bytes, join(pending, '.git-input'))) {
-        throw new Error(refused)
-      }
-      vouched.set(path, { original, hash, action })
-    }
-
-    for (const [path, bytes] of installs) {
+    for (const [path, bytes] of staged) {
       const target = join(pending, path)
       await mkdir(dirname(target), { recursive: true })
       await writeFile(target, bytes)
     }
-
-    await mkdir(recovery, { mode: 0o700 })
-    const pathsFile = join(recovery, 'paths.json')
-    const paths = [...vouched.keys()]
-    const moved = []
-    let path
-    try {
-      await writeFile(pathsFile, JSON.stringify(paths, null, 2) + '\n', { flag: 'wx' })
-      for (const [index, relative] of paths.entries()) {
-        path = relative
-        const { original, hash } = vouched.get(path)
-        const quarantine = join(recovery, String(index))
-        await movePublished(original, quarantine)
-        moved.push({ original, quarantine })
-        if (!(await lstat(quarantine)).isFile() || await hashFile(quarantine) !== hash) {
-          throw new Error('published bytes changed after the ownership check')
-        }
-      }
-    } catch (cause) {
-      const retained = await restoreMoved(moved)
-      if (!retained.length) {
-        await rm(pathsFile, { force: true })
-        await rmdir(recovery)
-      }
-      if (!path) throw cause
-      throw new Error([
-        `refusing to ${vouched.get(path).action} ${path}: it changed during the publish check`, ...retained,
-      ].join('\n'), { cause })
-    }
-
-    // Install the referenced assets before replacing either HTML entry point.
-    const order = [...installs.keys()].filter(path => !pages.includes(path)).concat(pages.filter(path => installs.has(path)))
-    for (const path of order) {
+    for (const path of staged.keys()) {
+      await mkdir(dirname(join(root, path)), { recursive: true })
       const target = join(root, path)
-      const source = join(pending, path)
-      try {
-        await mkdir(dirname(target), { recursive: true })
-        await linkPublished(source, target)
-        await unlink(source)
-      } catch (cause) {
-        const reason = cause.code === 'EEXIST' ? 'target already exists' : cause.message
-        throw new Error(`refusing to install ${path}: ${reason}; recover the previous files from ${recovery}`, { cause })
-      }
+      const info = await lstat(target).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (info && !info.isFile()) throw new Error('Expected regular output file: ' + path)
     }
-
-    for (const { quarantine } of moved) await unlink(quarantine)
-    await unlink(pathsFile)
-    await rmdir(recovery)
-    await writeManifest(manifestPath, Object.fromEntries([...staged].map(([path, bytes]) => [path, digest(bytes)])))
+    // Install the referenced assets before replacing either HTML entry point.
+    const order = [...staged.keys()].filter(path => !pages.includes(path)).concat(pages)
+    for (const path of order) await rename(join(pending, path), join(root, path))
+    for (const path of current.keys()) {
+      if (!staged.has(path)) await rm(join(root, path))
+    }
   } finally {
     await rm(pending, { recursive: true, force: true })
   }
@@ -398,7 +314,7 @@ async function main(args) {
           const problems = differences(staged, current)
           if (problems.length) throw new Error(problems.join('\n'))
         } else {
-          await publish(root, staged, current)
+          await publish(staged, current)
         }
         console.log(`BUILD${check ? '-CHECK' : ''}: PASS (${staged.size} files)`)
       } finally {
