@@ -1,6 +1,6 @@
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -8,6 +8,7 @@ import { checkVendor, root, withSiteLock } from './vendor.mjs'
 
 const pages = ['index.html', 'ko/index.html']
 const directories = ['_astro', 'ko', 'fonts']
+const outputPaths = ['index.html', ...directories]
 const marker = '.paper-kit-output'
 const fontPaths = ['Geist-Variable.woff2', 'GeistMono-Variable.woff2', 'SCDream4.otf', 'SCDream6.otf',
   'LICENSE-S-Core-Dream.txt', 'LICENSE-S-Core-Dream.png', 'OFL-Geist.txt', 'SHA256SUMS']
@@ -185,7 +186,7 @@ async function writeStagingManifest(root) {
   await writeManifest(join(root, stagingManifest), manifest)
 }
 
-export async function inventory(directory, names = ['index.html', ...directories], checkDirectory = () => {}) {
+export async function inventory(directory, names = outputPaths, checkDirectory = () => {}) {
   const files = new Map()
   async function visit(path) {
     const target = join(directory, path)
@@ -260,31 +261,181 @@ function build(stage, lock) {
   })
 }
 
-async function publish(staged, current) {
-  const pending = await mkdtemp(join(root, 'kit/paper-kit/.astro/publish-'))
-  try {
-    for (const [path, bytes] of staged) {
-      const target = join(pending, path)
-      await mkdir(dirname(target), { recursive: true })
-      await writeFile(target, bytes)
+function committedOutput(root) {
+  const stdio = ['ignore', 'pipe', 'pipe']
+  const env = { ...process.env }
+  const git = args => execFileSync('git', ['-C', root, '--literal-pathspecs', ...args, '--', ...outputPaths], {
+    env, maxBuffer: 64 * 1024 * 1024, stdio,
+  })
+
+  function* records(bytes) {
+    for (let start = 0; start < bytes.length;) {
+      const end = bytes.indexOf(0, start)
+      const tab = bytes.indexOf(9, start)
+      if (end < 0 || tab < 0 || tab >= end) throw new Error('unexpected Git output')
+      const rawPath = bytes.subarray(tab + 1, end)
+      const path = rawPath.toString('utf8')
+      if (rawPath.equals(Buffer.from(path))) {
+        yield [path, bytes.toString('ascii', start, tab).split(' ')]
+      }
+      start = end + 1
     }
-    for (const path of staged.keys()) {
-      await mkdir(dirname(join(root, path)), { recursive: true })
-      const target = join(root, path)
-      const info = await lstat(target).catch(error => {
-        if (error.code !== 'ENOENT') throw error
-      })
-      if (info && !info.isFile()) throw new Error('Expected regular output file: ' + path)
-    }
-    // Install the referenced assets before replacing either HTML entry point.
-    const order = [...staged.keys()].filter(path => !pages.includes(path)).concat(pages)
-    for (const path of order) await rename(join(pending, path), join(root, path))
-    for (const path of current.keys()) {
-      if (!staged.has(path)) await rm(join(root, path))
-    }
-  } finally {
-    await rm(pending, { recursive: true, force: true })
   }
+
+  try {
+    const localNames = execFileSync('git', ['rev-parse', '--local-env-vars'], { stdio })
+    for (const name of localNames.toString().trim().split('\n')) delete env[name]
+
+    const index = new Map()
+    for (const [path, [mode, oid, stage]] of records(git(['ls-files', '-s', '-z']))) {
+      index.set(path, !index.has(path) && stage === '0' ? { mode, oid } : null)
+    }
+    const tracked = new Set()
+    const committed = new Map()
+    for (const [path, [mode, type, oid]] of records(git(['ls-tree', '-r', '-z', 'HEAD']))) {
+      tracked.add(path)
+      const entry = index.get(path)
+      if (type === 'blob' && (mode === '100644' || mode === '100755') &&
+          entry?.mode === mode && entry.oid === oid) {
+        committed.set(path, { mode, oid })
+      }
+    }
+    return { tracked, committed }
+  } catch (error) {
+    const message = error.stderr?.toString().trim() || error.message
+    throw new Error('refusing to publish: cannot read the last commit: ' + message.split('\n')[0], { cause: error })
+  }
+}
+
+async function matchesCommit(file, entry) {
+  if (!entry) return false
+  const info = await statIfPresent(file)
+  if (!info?.isFile() || Boolean(info.mode & 0o100) !== (entry.mode === '100755')) return false
+  const bytes = await readFile(file).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (!bytes) return false
+  const hash = createHash(entry.oid.length === 40 ? 'sha1' : 'sha256')
+  return hash.update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === entry.oid
+}
+
+// Callers hold the site lock. Tests replace take to simulate a save.
+export async function publish(root, staged, current, { take = rename } = {}) {
+  const area = resolve(root, stagingArea)
+  if (await statIfPresent(area)) {
+    const leftover = (await readdir(area)).find(name => name.startsWith('publish-'))
+    if (leftover) {
+      throw new Error(`refusing to publish: an earlier publish left ${stagingArea}/${leftover}; restore or remove it by hand`)
+    }
+  }
+  const { tracked, committed } = committedOutput(root)
+  const kept = []
+  const steps = []
+  const refusals = []
+
+  // Install the referenced assets before replacing either HTML entry point.
+  const order = [...staged.keys()].filter(path => !pages.includes(path)).concat(pages.filter(path => staged.has(path)))
+  for (const path of order) {
+    const target = join(root, path)
+    const info = await statIfPresent(target)
+    if (info && !info.isFile()) {
+      refusals.push(`refusing to replace ${path}: it is not a regular file`)
+      continue
+    }
+    const bytes = info && await readFile(target).catch(error => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (!bytes) steps.push({ action: 'create', path })
+    else if (bytes.equals(staged.get(path))) continue
+    else if (await matchesCommit(target, committed.get(path))) steps.push({ action: 'replace', path })
+    else {
+      const reason = tracked.has(path) ? 'it has uncommitted changes' : 'it is not committed'
+      refusals.push(`refusing to replace ${path}: ${reason}`)
+    }
+  }
+  for (const path of current.keys()) {
+    if (staged.has(path)) continue
+    if (!tracked.has(path)) {
+      kept.push(path)
+      continue
+    }
+    const target = join(root, path)
+    const info = await statIfPresent(target)
+    if (!info) continue
+    if (!info.isFile()) refusals.push(`refusing to remove ${path}: it is not a regular file`)
+    else if (await matchesCommit(target, committed.get(path))) steps.push({ action: 'remove', path })
+    else refusals.push(`refusing to remove ${path}: it has uncommitted changes`)
+  }
+  if (refusals.length) throw new Error([...refusals, 'Commit or restore these files, then rebuild.'].join('\n'))
+
+  if (steps.length) {
+    await mkdir(area, { recursive: true })
+    const pending = await mkdtemp(join(area, 'publish-'))
+    const incoming = join(pending, 'new')
+    const recovery = join(pending, 'kept')
+    try {
+      for (const { action, path } of steps) {
+        if (action === 'remove') continue
+        const source = join(incoming, path)
+        await mkdir(dirname(source), { recursive: true })
+        await writeFile(source, staged.get(path))
+      }
+      await mkdir(recovery)
+      for (const [index, { action, path }] of steps.entries()) {
+        const target = join(root, path)
+        if (action !== 'remove') await mkdir(dirname(target), { recursive: true })
+        let taken
+        if (action !== 'create') {
+          const saved = join(recovery, String(index))
+          try {
+            // A later save at the original path cannot change the file we check here.
+            await take(target, saved)
+            taken = saved
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error
+            if (action === 'remove') continue
+          }
+        }
+        if (taken) {
+          let detail = ''
+          const unchanged = await matchesCommit(taken, committed.get(path)).catch(error => {
+            detail = ` (${error.message})`
+            return false
+          })
+          if (!unchanged) {
+            let location = `; its bytes are at ${taken}`
+            try {
+              await link(taken, target)
+              await unlink(taken)
+              location = ''
+            } catch {}
+            throw new Error(`refusing to ${action} ${path}: it changed during publish${detail}${location}`)
+          }
+        }
+        if (action !== 'remove') {
+          try {
+            await link(join(incoming, path), target)
+          } catch (error) {
+            const reason = error.code === 'EEXIST' ? 'a file appeared there during publish' : error.message
+            if (taken) throw new Error(`refusing to replace ${path}: ${reason}; the committed file is at ${taken}`)
+            throw new Error(`refusing to install ${path}: ${reason}`)
+          }
+        }
+        if (taken) await unlink(taken)
+      }
+    } finally {
+      await rm(incoming, { recursive: true, force: true }).catch(() => {})
+      await rmdir(recovery).catch(() => {})
+      await rmdir(pending).catch(() => {})
+    }
+  }
+
+  const allowedExtras = new Set(kept.map(path => 'Extra: ' + path))
+  const problems = differences(staged, await inventory(root)).filter(line => !allowedExtras.has(line))
+  if (problems.length) {
+    throw new Error(['the output changed during publish; rerun the build:', ...problems].join('\n'))
+  }
+  return kept
 }
 
 async function main(args) {
@@ -314,7 +465,7 @@ async function main(args) {
           const problems = differences(staged, current)
           if (problems.length) throw new Error(problems.join('\n'))
         } else {
-          await publish(staged, current)
+          for (const path of await publish(root, staged, current)) console.log('Kept untracked file: ' + path)
         }
         console.log(`BUILD${check ? '-CHECK' : ''}: PASS (${staged.size} files)`)
       } finally {
