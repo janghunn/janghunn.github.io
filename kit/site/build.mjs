@@ -323,20 +323,32 @@ async function matchesCommit(file, entry) {
 }
 
 // Refuse the same entries as inventory without reading bytes, so unreadable strays pass.
+// Return the folders that could not be listed; publish refuses one that holds output.
 async function checkOutputTrees(root) {
   const prefix = Buffer.from(resolve(root) + '/')
   const separator = Buffer.from('/')
   const gitEntry = Buffer.from('.git')
+  const unlisted = []
   const ignoreUnavailable = error => {
     if (!['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) throw error
   }
   async function visit(path, name) {
     const target = Buffer.concat([prefix, path])
-    const info = await lstat(target).catch(ignoreUnavailable)
-    if (!info) return
+    let info
+    try {
+      info = await lstat(target)
+    } catch (error) {
+      ignoreUnavailable(error)
+      if (error.code === 'ENOENT') return
+    }
+    // A listed .git name is refused even when its folder cannot be entered.
     if (name.equals(gitEntry)) throw new Error('Git metadata in output: ' + path.toString())
+    if (!info) return
     if (info.isDirectory()) {
-      const children = await readdir(target, { encoding: 'buffer' }).catch(ignoreUnavailable)
+      const children = await readdir(target, { encoding: 'buffer' }).catch(error => {
+        ignoreUnavailable(error)
+        if (error.code !== 'ENOENT') unlisted.push({ path, code: error.code })
+      })
       for (const child of (children ?? []).sort(Buffer.compare)) {
         await visit(Buffer.concat([path, separator, child]), child)
       }
@@ -348,6 +360,7 @@ async function checkOutputTrees(root) {
     const path = Buffer.from(name)
     await visit(path, path)
   }
+  return unlisted
 }
 
 // Callers hold the site lock. Tests replace take and beforeFinalCheck to simulate a save.
@@ -362,8 +375,16 @@ export async function publish(root, staged, { take = rename, beforeFinalCheck = 
       throw new Error(`refusing to publish: an earlier publish left ${stagingArea}/${leftover}; restore or remove it by hand${location}`)
     }
   }
-  await checkOutputTrees(root)
+  const unlisted = await checkOutputTrees(root)
   const { tracked, indexed, committed } = committedOutput(root)
+  // A folder that cannot be listed may hide a .git entry or a link on the way to a file publish changes.
+  const outputNames = [...staged.keys(), ...tracked].map(path => Buffer.from(path))
+  for (const { path, code } of unlisted) {
+    const folder = Buffer.concat([path, Buffer.from('/')])
+    if (outputNames.some(name => name.subarray(0, folder.length).equals(folder))) {
+      throw new Error(`refusing to publish: cannot list ${path.toString()} (${code}), which holds published or committed files`)
+    }
+  }
   const steps = []
   const refusals = []
   const checkedAncestors = new Map()
