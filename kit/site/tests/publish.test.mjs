@@ -169,6 +169,7 @@ test('publish replaces committed output, creates nested assets and skips an iden
   const { ino } = await lstat(shared)
   const kept = await publish(dir, output)
   assert.equal(kept, await keptDirectory(dir))
+  assert.equal((await lstat(join(dir, kept))).mode & 0o777, 0o700)
   const originals = new Map(Object.entries(published).filter(([path]) => path !== '_astro/shared.css')
     .map(([path, bytes]) => [path, Buffer.from(bytes)]))
   assert.deepEqual(await inventory(join(dir, kept)), originals)
@@ -187,13 +188,49 @@ test('publish replaces committed output, creates nested assets and skips an iden
 test('an unchanged publish and a create-only publish leave no recovery entries', async t => {
   const dir = await fixture(t)
   const output = await inventory(dir)
-  assert.equal(await publish(dir, output), null)
+  let checks = 0
+  assert.equal(await publish(dir, output, { beforeFinalCheck: async () => { checks++ } }), null)
+  assert.equal(checks, 1)
   await assert.rejects(lstat(join(dir, area)), { code: 'ENOENT' })
 
   output.set('_astro/chunks/empty.js', Buffer.alloc(0))
   assert.equal(await publish(dir, output), null)
   assert.deepEqual(await inventory(dir), output)
   assert.deepEqual(await areaEntries(dir), [])
+})
+
+test('an unchanged publish checks for edits without creating recovery entries', async t => {
+  const dir = await fixture(t)
+  const output = await inventory(dir)
+  const page = join(dir, 'index.html')
+  let checks = 0
+  const beforeFinalCheck = async () => {
+    checks++
+    await writeFile(page, 'edited')
+  }
+  await assert.rejects(publish(dir, output, { beforeFinalCheck }), {
+    message: 'the output changed during publish; rerun the build:\nChanged: index.html',
+  })
+  assert.equal(checks, 1)
+  assert.equal(await readFile(page, 'utf8'), 'edited')
+  assert.deepEqual(await areaEntries(dir), [])
+})
+
+test('a publish checks for edits after installing output and reports its kept files', async t => {
+  const dir = await fixture(t)
+  const page = join(dir, 'ko/index.html')
+  let checks = 0
+  const beforeFinalCheck = async () => {
+    checks++
+    assert.deepEqual(await inventory(dir), staged)
+    await writeFile(page, 'edited')
+  }
+  const kept = await assertKeptError(dir, publish(dir, staged, { beforeFinalCheck }), message => {
+    assert.equal(message, 'the output changed during publish; rerun the build:\nChanged: ko/index.html')
+  })
+  assert.equal(checks, 1)
+  assert.equal(await readFile(page, 'utf8'), 'edited')
+  assert.equal(await readFile(join(dir, kept, 'ko/index.html'), 'utf8'), 'KO 1')
 })
 
 test('publish hashes raw bytes in a SHA-256 repository with a tab and newline in the filename', async t => {
@@ -311,6 +348,37 @@ test('publish leaves readable, indexed and unreadable strays intact', async t =>
   }
 })
 
+test('publish refuses invalid output-tree entries before moving anything', async t => {
+  const cases = [
+    ['symlink to a file', dir => symlink('old.js', join(dir, '_astro/link.js')),
+      'Expected regular output file or directory: _astro/link.js'],
+    ['symlink to a directory', async (dir, t) => {
+      await symlink(await temporary(t), join(dir, 'fonts/dir-link'))
+    }, 'Expected regular output file or directory: fonts/dir-link'],
+    ['nested checkout', dir => git(dir, ['init', '-q', 'ko']), 'Git metadata in output: ko/.git'],
+    ['gitfile', async dir => {
+      const path = join(dir, '_astro/sub')
+      await mkdir(path)
+      await writeFile(join(path, '.git'), 'gitdir: somewhere')
+    }, 'Git metadata in output: _astro/sub/.git'],
+    ['symlink with a non-UTF-8 name', dir => {
+      const path = Buffer.concat([Buffer.from(join(dir, '_astro') + '/'), Buffer.from([0xff]), Buffer.from('.js')])
+      return symlink('old.js', path)
+    }, /^Expected regular output file or directory: _astro\//],
+  ]
+  for (const [name, arrange, message] of cases) {
+    await t.test(name, async t => {
+      const dir = await fixture(t)
+      await arrange(dir, t)
+      await assert.rejects(publish(dir, staged), { message })
+      for (const path of ['index.html', 'ko/index.html', 'fonts/a.txt', '_astro/old.js']) {
+        assert.equal(await readFile(join(dir, path), 'utf8'), published[path])
+      }
+      assert.deepEqual(await areaEntries(dir), [])
+    })
+  }
+})
+
 test('publish refuses symlink and file ancestors before moving anything', async t => {
   await t.test('symlink to an outside directory', async t => {
     const dir = await fixture(t)
@@ -319,12 +387,15 @@ test('publish refuses symlink and file ancestors before moving anything', async 
     await rename(join(dir, '_astro'), join(dir, 'saved-astro'))
     await symlink(outside, join(dir, '_astro'))
     await assert.rejects(publish(dir, staged), {
-      message: 'refusing to publish: _astro is not a directory\nCommit or restore these files, then rebuild.',
+      message: 'Expected regular output file or directory: _astro',
     })
     assert.ok((await lstat(join(dir, '_astro'))).isSymbolicLink())
     assert.deepEqual(await readdir(outside), ['new.js'])
     assert.equal(await readFile(join(outside, 'new.js'), 'utf8'), 'outside')
+    assert.equal(await readFile(join(dir, 'index.html'), 'utf8'), 'EN 1')
+    assert.equal(await readFile(join(dir, 'ko/index.html'), 'utf8'), 'KO 1')
     assert.equal(await readFile(join(dir, 'fonts/a.txt'), 'utf8'), 'font 1')
+    assert.equal(await readFile(join(dir, 'saved-astro/old.js'), 'utf8'), 'old asset')
     assert.deepEqual(await areaEntries(dir), [])
   })
   await t.test('regular file in place of a directory', async t => {

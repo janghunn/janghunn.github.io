@@ -322,8 +322,36 @@ async function matchesCommit(file, entry) {
   return hash.update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === entry.oid
 }
 
-// Callers hold the site lock. Tests replace take to simulate a save.
-export async function publish(root, staged, { take = rename } = {}) {
+// Refuse the same entries as inventory without reading bytes, so unreadable strays pass.
+async function checkOutputTrees(root) {
+  const prefix = Buffer.from(resolve(root) + '/')
+  const separator = Buffer.from('/')
+  const gitEntry = Buffer.from('.git')
+  const ignoreUnavailable = error => {
+    if (!['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) throw error
+  }
+  async function visit(path, name) {
+    const target = Buffer.concat([prefix, path])
+    const info = await lstat(target).catch(ignoreUnavailable)
+    if (!info) return
+    if (name.equals(gitEntry)) throw new Error('Git metadata in output: ' + path.toString())
+    if (info.isDirectory()) {
+      const children = await readdir(target, { encoding: 'buffer' }).catch(ignoreUnavailable)
+      for (const child of (children ?? []).sort(Buffer.compare)) {
+        await visit(Buffer.concat([path, separator, child]), child)
+      }
+    } else if (!info.isFile()) {
+      throw new Error('Expected regular output file or directory: ' + path.toString())
+    }
+  }
+  for (const name of outputPaths) {
+    const path = Buffer.from(name)
+    await visit(path, path)
+  }
+}
+
+// Callers hold the site lock. Tests replace take and beforeFinalCheck to simulate a save.
+export async function publish(root, staged, { take = rename, beforeFinalCheck = async () => {} } = {}) {
   const area = resolve(root, stagingArea)
   if (await statIfPresent(area)) {
     const leftover = (await readdir(area)).find(name => name.startsWith('publish-'))
@@ -334,6 +362,7 @@ export async function publish(root, staged, { take = rename } = {}) {
       throw new Error(`refusing to publish: an earlier publish left ${stagingArea}/${leftover}; restore or remove it by hand${location}`)
     }
   }
+  await checkOutputTrees(root)
   const { tracked, indexed, committed } = committedOutput(root)
   const steps = []
   const refusals = []
@@ -389,7 +418,29 @@ export async function publish(root, staged, { take = rename } = {}) {
     else refusals.push(`refusing to remove ${path}: it has uncommitted changes`)
   }
   if (refusals.length) throw new Error([...refusals, 'Commit or restore these files, then rebuild.'].join('\n'))
-  if (!steps.length) return null
+
+  async function check() {
+    const problems = []
+    for (const [path, expected] of staged) {
+      const bytes = await readFile(join(root, path)).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (!bytes) problems.push('Missing: ' + path)
+      else if (!bytes.equals(expected)) problems.push('Changed: ' + path)
+    }
+    for (const path of removals) {
+      if (await statIfPresent(join(root, path))) problems.push('Extra: ' + path)
+    }
+    if (problems.length) {
+      throw new Error(['the output changed during publish; rerun the build:', ...problems].join('\n'))
+    }
+  }
+
+  if (!steps.length) {
+    await beforeFinalCheck()
+    await check()
+    return null
+  }
 
   await mkdir(area, { recursive: true })
   const pending = await mkdtemp(join(area, 'publish-'))
@@ -411,7 +462,7 @@ export async function publish(root, staged, { take = rename } = {}) {
       let taken
       if (action !== 'create') {
         if (!keptDirectories.size) {
-          await mkdir(recovery)
+          await mkdir(recovery, { mode: 0o700 })
           keptDirectories.add(recovery)
         }
         let parent = recovery
@@ -450,20 +501,8 @@ export async function publish(root, staged, { take = rename } = {}) {
       }
     }
 
-    const problems = []
-    for (const [path, expected] of staged) {
-      const bytes = await readFile(join(root, path)).catch(error => {
-        if (error.code !== 'ENOENT') throw error
-      })
-      if (!bytes) problems.push('Missing: ' + path)
-      else if (!bytes.equals(expected)) problems.push('Changed: ' + path)
-    }
-    for (const path of removals) {
-      if (await statIfPresent(join(root, path))) problems.push('Extra: ' + path)
-    }
-    if (problems.length) {
-      throw new Error(['the output changed during publish; rerun the build:', ...problems].join('\n'))
-    }
+    await beforeFinalCheck()
+    await check()
   } catch (error) {
     if (moved) error.message += `\nKept the replaced and removed files in ${kept}`
     throw error
