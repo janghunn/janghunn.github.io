@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { closeSync, openSync, readFileSync } from 'node:fs'
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs'
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { clearStaging, inspectStaging, inventory, publish } from '../build.mjs'
 import { checkVendor, root, withSiteLock } from '../vendor.mjs'
 
 function run(directory, output, ...args) {
@@ -38,6 +40,29 @@ async function fixture(t) {
     filter: source => !/(?:^|\/)(?:node_modules|\.astro|\.generated|public)$/.test(source),
   })
   return dir
+}
+
+const stagingPaths = ['public/fonts', '.generated']
+const font = 'public/fonts/OFL-Geist.txt'
+const css = '.generated/fonts.css'
+const uuid = 'deadbeef-1234-4321-abcd-0123456789ab'
+const tempCss = `.generated/.fonts.css.${uuid}.tmp`
+
+async function staging(t) {
+  const dir = await fixture(t)
+  const kit = join(dir, 'kit/paper-kit')
+  await mkdir(join(kit, 'public'))
+  await cp(join(dir, 'kit/assets/fonts'), join(kit, stagingPaths[0]), { recursive: true })
+  await mkdir(join(kit, stagingPaths[1]))
+  await mkdir(join(kit, '.astro'))
+  const fontsCss = await readFile(join(dir, 'kit/dist/fonts.css'), 'utf8')
+  await writeFile(join(kit, css), fontsCss.replaceAll('../assets/fonts/', '/fonts/'))
+  return { dir, kit }
+}
+
+async function assertStaged(kit, expected) {
+  for (const [path, bytes] of expected) assert.deepEqual(await readFile(join(kit, path)), bytes, path)
+  assert.deepEqual((await readdir(join(kit, '.astro'))).filter(name => name.startsWith('clear-')), [])
 }
 
 test('vendor check passes on the real checkout', async t => {
@@ -109,6 +134,241 @@ test('build cleanup rejects a symlink in place of public or its fonts directory'
   await symlink(join(target, 'fonts'), join(publicPath, 'fonts'))
   assert.match(build().output, /BUILD: unexpected file in kit\/paper-kit\/public: fonts/)
   assert.equal(await readFile(marker, 'utf8'), 'keep')
+})
+
+test('build cleanup refuses unstaged files, directories and nested checkouts without deleting anything', async t => {
+  for (const [path, type, message = 'unstaged file'] of [
+    ['public/fonts/keep [한글].txt', 'file'], ['.generated/keep.txt', 'file'],
+    ['.generated/nested', 'directory'], [css, 'file'], [font, 'oversized'], [tempCss, 'file'],
+    ['.generated/fonts-link', 'symlink'],
+    ...stagingPaths.flatMap(path => ['file', 'directory'].map(type => [path + '/.git', type, 'a nested checkout'])),
+  ]) {
+    await t.test(`${type} at ${path}`, async t => {
+      const { dir, kit } = await staging(t)
+      const expected = await inventory(kit, stagingPaths)
+      const target = join(kit, path)
+      if (type === 'directory') {
+        await mkdir(target)
+        await writeFile(join(target, 'keep'), 'keep')
+        expected.set(path + '/keep', Buffer.from('keep'))
+      } else if (type === 'symlink') {
+        await symlink(join(kit, css), target)
+      } else {
+        const bytes = type === 'oversized' ? Buffer.alloc(1024 * 1024) : Buffer.from('keep')
+        await writeFile(target, bytes)
+        expected.set(path, bytes)
+      }
+      const result = run(dir, dir, 'kit/site/build.mjs', '--check')
+      assert.equal(result.status, 1, result.output)
+      assert.ok(result.output.includes(`BUILD: refusing to clear ${message}: kit/paper-kit/${path}`), result.output)
+      await assertStaged(kit, expected)
+      if (type === 'symlink') assert.equal(await readlink(target), join(kit, css))
+    })
+  }
+})
+
+test('build cleanup refuses a leftover quarantine and leaves staging in place', async t => {
+  const { dir, kit } = await staging(t)
+  const expected = await inventory(kit, stagingPaths)
+  const path = '.astro/clear-interrupted'
+  await mkdir(join(kit, path))
+  await writeFile(join(kit, path, 'keep'), 'keep')
+  const result = run(dir, dir, 'kit/site/build.mjs', '--check')
+  assert.equal(result.status, 1, result.output)
+  assert.ok(result.output.includes(`BUILD: refusing to build: an interrupted cleanup left kit/paper-kit/${path}; restore or remove it by hand`))
+  assert.deepEqual(await inventory(kit, stagingPaths), expected)
+  assert.equal(await readFile(join(kit, path, 'keep'), 'utf8'), 'keep')
+})
+
+test('build cleanup refuses a symlink in place of the generated directory', async t => {
+  const { dir, kit } = await staging(t)
+  const expected = await inventory(kit, stagingPaths)
+  const generated = join(kit, '.generated')
+  const outside = join(dir, 'outside')
+  await rename(generated, outside)
+  await symlink(outside, generated)
+  const result = run(dir, dir, 'kit/site/build.mjs', '--check')
+  assert.equal(result.status, 1, result.output)
+  assert.match(result.output, /BUILD: refusing to clear unstaged file: kit\/paper-kit\/\.generated/)
+  assert.equal(await readlink(generated), outside)
+  await assertStaged(kit, expected)
+})
+
+test('build cleanup restores its quarantines when staging changes after inspection', async t => {
+  for (const [path, change] of [
+    ['public/fonts', 'replacement'], ['public/fonts', 'symlink'], ['.generated', 'replacement'],
+    ['public/fonts', 'modified bytes'], ['.generated', 'new file'], ['.generated', 'removed file'],
+    ['.generated', 'missing directory'], ['.generated', 'new directory'], ['public/fonts', 'symlinked parent'],
+  ]) {
+    await t.test(`${change} at ${path}`, async t => {
+      const { dir, kit } = await staging(t)
+      const target = join(kit, path)
+      const outside = join(dir, 'outside')
+      const before = await inventory(kit, stagingPaths)
+      const originalCss = before.get(css)
+      if (change === 'new directory') await rename(target, outside)
+      const snapshot = await inspectStaging(dir)
+      const saved = path === 'public/fonts' ? join(kit, 'public') : target
+      if (change === 'symlinked parent') {
+        await rename(saved, outside)
+        await symlink(outside, saved)
+      } else if (change === 'modified bytes') {
+        const changed = Buffer.from(before.get(font))
+        changed[0] ^= 1
+        await writeFile(join(kit, font), changed)
+        before.set(font, changed)
+      } else if (change === 'new file') {
+        await writeFile(join(kit, '.generated/new.txt'), 'keep')
+        before.set('.generated/new.txt', Buffer.from('keep'))
+      } else if (change === 'removed file') {
+        await rename(join(kit, css), outside)
+        before.delete(css)
+      } else if (change === 'new directory') {
+        await rename(outside, target)
+      } else {
+        await rename(target, outside)
+        if (change === 'replacement') await cp(outside, target, { recursive: true })
+        if (change === 'symlink') await symlink(outside, target)
+      }
+
+      const expectOutside = await lstat(outside).then(info => info.isDirectory(), () => false)
+      const outsideFiles = expectOutside ? await inventory(dir, ['outside']) : null
+      const targetPath = change === 'symlinked parent' ? saved : target
+      const targetInfo = change === 'missing directory' ? null : await lstat(targetPath)
+      await assert.rejects(clearStaging(dir, snapshot), {
+        message: `refusing to clear kit/paper-kit/${path}: it changed during the build check`,
+      })
+      if (change === 'missing directory') {
+        await assert.rejects(lstat(target), { code: 'ENOENT' })
+        before.delete(css)
+      }
+      if (targetInfo) assert.equal((await lstat(targetPath)).ino, targetInfo.ino)
+      if (change === 'symlink') assert.equal(await readlink(target), outside)
+      if (change === 'symlinked parent') assert.equal(await readlink(saved), outside)
+      if (change === 'removed file') assert.deepEqual(await readFile(outside), originalCss)
+      if (outsideFiles) assert.deepEqual(await inventory(dir, ['outside']), outsideFiles)
+      await assertStaged(kit, before)
+    })
+  }
+})
+
+test('cleanup retains the quarantine and names both paths if rollback is blocked', async t => {
+  const { dir, kit } = await staging(t)
+  const snapshot = await inspectStaging(dir)
+  const expected = await inventory(kit, [stagingPaths[0]])
+  const original = join(kit, stagingPaths[0])
+  const before = snapshot.get(stagingPaths[0])
+  // Recreate the original path at the first quarantine's verification.
+  const files = before.files
+  Object.defineProperty(before, 'files', { get() {
+    Object.defineProperty(before, 'files', { value: files })
+    mkdirSync(original)
+    return files
+  } })
+  await writeFile(join(kit, css), 'changed')
+  const refusal = clearStaging(dir, snapshot)
+  await assert.rejects(refusal, /^Error: refusing to clear kit\/paper-kit\/\.generated: it changed during the build check/)
+  const quarantines = (await readdir(join(kit, '.astro'))).filter(name => name.startsWith('clear-'))
+  assert.equal(quarantines.length, 1)
+  const quarantine = join(kit, '.astro', quarantines[0])
+  await assert.rejects(refusal, error => error.message.includes(`could not restore ${quarantine} to ${original}: original path is occupied`))
+  for (const [path, bytes] of expected) {
+    assert.deepEqual(await readFile(join(quarantine, path.split('/').at(-1))), bytes)
+  }
+  assert.deepEqual(await readdir(original), [])
+  assert.equal(await readFile(join(kit, css), 'utf8'), 'changed')
+})
+
+test('build cleanup accepts staged font and CSS bytes, temporary files and a previous manifest', async t => {
+  const { dir, kit } = await staging(t)
+  const expectedCss = await readFile(join(kit, css))
+  await writeFile(join(kit, tempCss), expectedCss)
+  await cp(join(kit, font), join(kit, `.generated/.OFL-Geist.txt.${uuid}.tmp`))
+  const manifest = join(kit, '.astro/staging-manifest.json')
+  await writeFile(manifest, '{ malformed')
+  const current = await inspectStaging(dir)
+  assert.equal(current.get(stagingPaths[1]).files.size, 3)
+  const hashes = {}
+  for (const path of [font, css]) {
+    const bytes = Buffer.from('previous staged bytes for ' + path)
+    await writeFile(join(kit, path), bytes)
+    hashes[path] = createHash('sha256').update(bytes).digest('hex')
+  }
+  await writeFile(manifest, JSON.stringify(hashes))
+  await writeFile(join(kit, tempCss), 'foreign temporary bytes')
+  hashes[tempCss] = createHash('sha256').update('foreign temporary bytes').digest('hex')
+  await writeFile(manifest, JSON.stringify(hashes))
+  await assert.rejects(inspectStaging(dir), /refusing to clear unstaged file: .*\.fonts\.css\./)
+  await writeFile(join(kit, tempCss), expectedCss)
+  await clearStaging(dir, await inspectStaging(dir))
+  await clearStaging(dir, await inspectStaging(dir))
+  for (const path of stagingPaths) await assert.rejects(lstat(join(kit, path)), { code: 'ENOENT' })
+  await assertStaged(kit, new Map())
+})
+
+test('publish protects untracked or modified stale files before installing any pages', async t => {
+  const dir = await fixture(t)
+  const kit = join(dir, 'kit/paper-kit')
+  await mkdir(join(kit, '.astro'))
+  const tracked = 'fonts/OFL-Geist.txt'
+  const untracked = 'fonts/OFL-Geist.t?t'
+  const protectedFile = 'fonts/SHA256SUMS'
+  const staged = new Map([['index.html', Buffer.from('new EN')], ['ko/index.html', Buffer.from('new KO')]])
+  for (const path of [...staged.keys(), tracked, protectedFile]) {
+    const target = join(dir, path)
+    await mkdir(dirname(target), { recursive: true })
+    await cp(join(root, path), target)
+  }
+  // The tracked file has the same bytes as the untracked path matching its pathspec.
+  await cp(join(dir, tracked), join(dir, untracked))
+  await writeFile(join(dir, protectedFile), 'modified')
+  for (const path of [untracked, protectedFile]) {
+    const current = await inventory(dir)
+    await assert.rejects(publish(dir, staged, current), { message: 'refusing to remove unrecognized published file: ' + path })
+    assert.deepEqual(await inventory(dir), current)
+    if (path === untracked) {
+      await rm(join(dir, path))
+      await writeFile(join(kit, '.astro/published-manifest.json'), '{ malformed')
+    }
+  }
+  await cp(join(root, protectedFile), join(dir, protectedFile))
+  await publish(dir, staged, await inventory(dir))
+  assert.deepEqual(await inventory(dir), staged)
+})
+
+test('publish removes untracked assets from its previous build and protects local edits', async t => {
+  const dir = await fixture(t)
+  const area = join(dir, 'kit/paper-kit/.astro')
+  await mkdir(area)
+  const manifest = join(area, 'published-manifest.json')
+  const firstAsset = '_astro/first [한글].css'
+  const secondAsset = '_astro/second.css'
+  const first = new Map([
+    ['index.html', Buffer.from('first EN')], ['ko/index.html', Buffer.from('first KO')],
+    [firstAsset, Buffer.from('first CSS')],
+  ])
+  const second = new Map([
+    ['index.html', Buffer.from('second EN')], ['ko/index.html', Buffer.from('second KO')],
+    [secondAsset, Buffer.from('second CSS')],
+  ])
+  await publish(dir, first, await inventory(dir))
+  await publish(dir, second, await inventory(dir))
+  assert.deepEqual(await inventory(dir), second)
+  const recorded = await readFile(manifest, 'utf8')
+  assert.deepEqual(JSON.parse(recorded), Object.fromEntries([...second].map(([path, bytes]) =>
+    [path, createHash('sha256').update(bytes).digest('hex')])))
+
+  const scanned = await inventory(dir)
+  await writeFile(join(dir, secondAsset), 'local edit')
+  const edited = await inventory(dir)
+  await assert.rejects(publish(dir, first, scanned), { message: 'refusing to remove unrecognized published file: ' + secondAsset })
+  assert.deepEqual(await inventory(dir), edited)
+  assert.equal(await readFile(manifest, 'utf8'), recorded)
+
+  await writeFile(join(dir, secondAsset), second.get(secondAsset))
+  await publish(dir, first, await inventory(dir))
+  assert.deepEqual(await inventory(dir), first)
+  assert.deepEqual(await readdir(area), ['published-manifest.json'])
 })
 
 test('site lock serializes checks and releases after a failure', async t => {

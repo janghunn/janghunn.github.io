@@ -627,6 +627,8 @@ export async function matrixPage(page, url, lang, theme, width, file, records) {
   })
   requireState(state.lang === lang && state.theme === theme, 'Language/theme', state)
   requireState(state.innerWidth === width && state.scrollWidth <= state.innerWidth, 'Viewport/overflow', state)
+  const resting = auditContrast(await page.evaluate(visibleText))
+  requireState(resting.pass, 'Resting text contrast', resting.failures.length ? resting.failures : 'No visible text')
   for (const type of ['keyDown', 'keyUp']) {
     await page.send('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 })
   }

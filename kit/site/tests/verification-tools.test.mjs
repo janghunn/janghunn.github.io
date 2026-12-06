@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtemp, rm, symlink, mkdir, open, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, symlink, mkdir, open, readFile, realpath, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -46,14 +46,22 @@ test('browser allowance accepts local requests and rejects external or malformed
   }
 })
 
-test('screenshot sizes and registration arguments are validated', async () => {
+test('screenshot sizes and registration arguments are validated', async t => {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jG3sAAAAASUVORK5CYII=', 'base64')
   verifyPng(png, 1, 1)
   assert.throws(() => verifyPng(png, 390, 1), /expected resolution/)
   assert.throws(() => verifyPng(png.subarray(0, -1), 1, 1), /expected resolution/)
   assert.throws(() => verifyPng(Buffer.alloc(50), 1, 1), /expected resolution/)
   assert.equal(await outputArgument([], '--shots', 'browser_check'), null)
-  assert.equal(await outputArgument(['--shots', '/tmp/안'], '--shots', 'browser_check'), '/tmp/안')
+  const base = await mkdtemp(join(tmpdir(), 'cv-shots-test-'))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const target = await mkdtemp(join(base, 'target-'))
+  const alias = join(base, 'link')
+  await symlink(target, alias)
+  for (const [path, directory] of [[base, base], [alias, target]]) {
+    assert.equal(await outputArgument(['--shots', join(path, '안')], '--shots', 'browser_check'),
+      join(await realpath(directory), '안'))
+  }
   await assert.rejects(async () => outputArgument(['--shots', ''], '--shots', 'browser_check'), /Usage:/)
 })
 
@@ -210,7 +218,7 @@ test('the skip link must receive focus, reveal a visible box in the viewport, an
   assert.deepEqual(audit(), [])
 })
 
-test('the page audit rejects a focused skip link with the same text and background colors', async () => {
+function contrastPage(paragraphFailsAtRest = false) {
   const selector = 'a[href="#main"]'
   const skip = element('A', [textNode('Skip to content')], '#main')
   const paragraph = element('P', [textNode('Visible paragraph')])
@@ -229,8 +237,13 @@ test('the page audit rejects a focused skip link with the same text and backgrou
   paragraph.closest = () => null
   for (const node of [skip, paragraph]) Object.assign(node.style, {
     backgroundColor: 'rgb(255, 255, 255)', backgroundImage: 'none', fontSize: '16px', fontWeight: '600',
-    color: node === skip ? 'rgb(255, 255, 255)' : 'rgb(0, 0, 0)', paddingBottom: '0px',
+    color: node === skip && !paragraphFailsAtRest ? 'rgb(255, 255, 255)' : 'rgb(0, 0, 0)', paddingBottom: '0px',
   })
+  if (paragraphFailsAtRest) {
+    Object.defineProperty(paragraph.style, 'color', {
+      get: () => doc.activeElement === skip ? 'rgb(0, 0, 0)' : 'rgb(255, 255, 255)',
+    })
+  }
   const page = {
     async navigate() {},
     async send(method, { key }) {
@@ -247,9 +260,21 @@ test('the page audit rejects a focused skip link with the same text and backgrou
     },
   }
   const records = [{ selector, segments: { 'Skip to content': 1 }, links: [['#main', 'Skip to content']] }]
+  return { doc, page, records }
+}
+
+test('the page audit rejects a focused skip link with the same text and background colors', async () => {
+  const { doc, page, records } = contrastPage()
   await assert.rejects(browser.matrixPage(page, 'https://example.test/', 'en', 'light', 1440, null, records),
     /Text contrast: .*"text":"Skip to content","ratio":1/)
   assert.equal(doc.activeElement, null)
+})
+
+test('the page audit rejects a paragraph whose contrast only passes with the skip link focused', async () => {
+  const { page, records } = contrastPage(true)
+  page.send = () => assert.fail('the resting sample must run before Tab')
+  await assert.rejects(browser.matrixPage(page, 'https://example.test/', 'en', 'light', 1440, null, records),
+    /Resting text contrast: .*"text":"Visible paragraph","ratio":1/)
 })
 
 test('rendered text and link labels require text rects and at least half effective opacity', () => {

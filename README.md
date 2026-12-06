@@ -11,7 +11,7 @@ npm ci --prefix kit --include=dev
 node kit/site/build.mjs
 ```
 
-Edit the paired CV and UI files in `kit/paper-kit/content/`, then rebuild and include the changes to `index.html`, `ko/index.html`, `_astro/` and `fonts/` together. The optional localized CV `headline` appears below the name and above the affiliation. The build validates a temporary export before updating the published files and removes stale assets on each run.
+Edit the paired CV and UI files in `kit/paper-kit/content/`, then rebuild and include the changes to `index.html`, `ko/index.html`, `_astro/` and `fonts/` together. The optional localized CV `headline` appears below the name and above the affiliation. The build validates a temporary export before updating the published files. It removes a stale published file only if it matches the Git index or the bytes the build last published at that path. Before building, it clears only files that match the kit's font staging output or the previous build's staging manifest. If cleanup refuses an unexpected file, move it out of the staging directory or remove it by hand. If cleanup was interrupted, restore or remove the reported `.astro/clear-*` directory by hand.
 
 ## Checks
 
@@ -33,7 +33,7 @@ node kit/site/tools/browser_check.mjs --shots /path/to/new-screenshots
 node kit/site/tools/lighthouse.mjs --out /path/to/new-lighthouse-results
 ```
 
-The browser run saves eight full-page screenshots and writes `shots.json` after checking them. Lighthouse measures each route three times per preset and records the raw scores and medians in `lighthouse.json`.
+The browser run samples text contrast only at rest and with the skip link focused. It saves eight full-page screenshots and writes `shots.json` after checking them. Lighthouse measures each route three times per preset and records the raw scores and medians in `lighthouse.json`.
 
 ## Update paper-kit
 
@@ -50,11 +50,11 @@ node kit/site/build.mjs
 
 ## Language and theme
 
-A visit to `/?lang=ko` or to `/` with a saved Korean preference takes the visitor to `/ko/`. The Korean route takes precedence over the saved preference on a direct visit. An unmodified primary click on the language link saves the choice in `ws-lang` and navigates through `/` in the same tab, carrying the current theme query and fragment. The homepage applies the latest saved choice when it loads. New-tab opens follow the link's URL. The English link includes `?lang=en`, which keeps that tab in English even when another tab changes the saved choice. An English brand click carries the active language and theme query flags to the homepage. Automatic language redirects preserve the query and fragment. With JavaScript disabled, each route displays its own language.
+A visit to `/?lang=ko` or to `/` with a saved Korean preference takes the visitor to `/ko/`. After an automatic redirect based on the saved preference, `/ko/` checks again for a newer saved choice. The Korean route takes precedence over the saved preference on a direct visit. An unmodified primary click on the language link saves the choice in `ws-lang` and navigates through `/` in the same tab, carrying the current theme query and fragment. The homepage applies the latest saved choice when it loads. New-tab opens follow the link's URL. The English link includes `?lang=en`, which keeps that tab in English even when another tab changes the saved choice. An English brand click carries the active language and theme query flags to the homepage. Automatic language redirects preserve the query and fragment. With JavaScript disabled, each route displays its own language.
 
 The site migrates a saved light or dark choice from `ws-theme` when `paper-kit-theme` is unset. The template applies an explicit `?theme=` first and follows system theme changes when the visitor has no explicit or saved theme. Theme changes apply in the current tab.
 
-Printing uses the light palette and restores the current screen theme when printing ends. With JavaScript disabled, print uses the current page palette.
+Printing uses the light palette. When printing ends, the tab restores its own screen theme, including theme changes the tab applied during print preview. With JavaScript disabled, print uses the current page palette.
 
 ## Template differences
 

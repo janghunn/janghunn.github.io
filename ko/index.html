@@ -34,8 +34,54 @@
     }
   }
 
+  var redirectKey = 'pk-lang-redirect';
+
+  function sessionValue(key) {
+    try {
+      return sessionStorage.getItem(key);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function sessionSave(key, value) {
+    try {
+      sessionStorage.setItem(key, value);
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function sessionRemove(key) {
+    try {
+      sessionStorage.removeItem(key);
+    } catch (error) {
+      // Navigation still works when session storage is blocked.
+    }
+  }
+
   function move(language) {
     location.replace((language === 'ko' ? '/ko/' : '/') + location.search + location.hash);
+  }
+
+  function moveToSavedKorean() {
+    sessionSave(redirectKey, JSON.stringify({ to: '/ko/' + location.search + location.hash, at: Date.now() }));
+    move('ko');
+  }
+
+  function arrivedFromEnglish(marker) {
+    try {
+      var redirect = JSON.parse(marker);
+      if (!redirect || redirect.to !== location.pathname + location.search + location.hash ||
+          typeof redirect.at !== 'number') return false;
+      var age = Date.now() - redirect.at;
+      if (!(age >= 0 && age <= 10000)) return false;
+      var referrer = new URL(document.referrer);
+      return referrer.origin === location.origin && (referrer.pathname === '/' || referrer.pathname === '/index.html');
+    } catch (error) {
+      return false;
+    }
   }
 
   function switchLanguage(event) {
@@ -81,12 +127,18 @@
     if (validTheme(oldTheme)) save('paper-kit-theme', oldTheme);
   }
 
+  var marker = sessionValue(redirectKey);
+  sessionRemove(redirectKey);
   var requested = queryValue('lang');
-  if (english && (requested === 'ko' || (!validLanguage(requested) && saved('ws-lang') === 'ko'))) {
+  if (english && requested === 'ko') {
     move('ko');
     return;
   }
-  if (korean && requested === 'en') {
+  if (english && !validLanguage(requested) && saved('ws-lang') === 'ko') {
+    moveToSavedKorean();
+    return;
+  }
+  if (korean && (requested === 'en' || (!validLanguage(requested) && arrivedFromEnglish(marker) && saved('ws-lang') === 'en'))) {
     move('en');
     return;
   }
@@ -102,35 +154,47 @@
   window.addEventListener('storage', function (event) {
     if (event.key !== 'ws-lang' || validLanguage(queryValue('lang'))) return;
     var language = saved('ws-lang');
-    if (language === (english ? 'ko' : 'en')) move(language);
+    if (english && language === 'ko') moveToSavedKorean();
+    if (korean && language === 'en') move('en');
   });
 
   var root = document.documentElement;
   var printMedia = matchMedia('print');
   var printEventActive = false;
   var printing = false;
-  var printTheme = new MutationObserver(forceLight);
+  var screenTheme;
+  var printTheme = new MutationObserver(function () {
+    screenTheme = root.dataset.theme;
+    forceLight();
+  });
 
   function forceLight() {
-    if (printing && root.dataset.theme !== 'light') root.dataset.theme = 'light';
+    if (root.dataset.theme !== 'light') {
+      root.dataset.theme = 'light';
+      printTheme.takeRecords();
+    }
   }
 
   function startPrint() {
-    if (!printing) {
-      printing = true;
-      printTheme.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
-    }
+    if (printing) return;
+    screenTheme = root.dataset.theme;
+    printing = true;
+    printTheme.observe(root, { attributes: true, attributeFilter: ['data-theme'] });
     forceLight();
   }
 
   function endPrint() {
     if (!printing) return;
+    if (printTheme.takeRecords().length) screenTheme = root.dataset.theme;
     printing = false;
     printTheme.disconnect();
-    var requestedTheme = queryValue('theme');
-    var savedTheme = saved('paper-kit-theme');
-    var theme = validTheme(requestedTheme) ? requestedTheme : validTheme(savedTheme) ? savedTheme
-      : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    var theme = screenTheme;
+    if (!validTheme(theme)) {
+      var requestedTheme = queryValue('theme');
+      var savedTheme = saved('paper-kit-theme');
+      theme = validTheme(requestedTheme) ? requestedTheme : validTheme(savedTheme) ? savedTheme
+        : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
     root.dataset.theme = theme;
     var toggle = document.querySelector('[data-pk="theme-toggle"]');
     if (toggle) toggle.setAttribute('aria-pressed', String(theme === 'dark'));

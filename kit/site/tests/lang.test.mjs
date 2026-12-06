@@ -7,7 +7,8 @@ const source = readFileSync(new URL('../../paper-kit/src/site/lang.js', import.m
 
 function visit(url, saved = {}, {
   blocked = false, blockedWrites = false, hreflang, missingBrand = false,
-  query = URLSearchParams, printing = false, missingToggle = false,
+  query = URLSearchParams, printing = false, missingToggle = false, screenTheme = 'dark',
+  session = {}, blockedSession = false, referrer = '', now = 20000,
 } = {}) {
   const redirects = []
   const navigations = []
@@ -18,8 +19,8 @@ function visit(url, saved = {}, {
     reload: () => reloads.push(location.pathname + location.search + location.hash),
   }
   function setLocation(to) {
-    const { pathname, search, hash, href } = new URL(to, 'https://example.test')
-    Object.assign(location, { pathname, search, hash, href })
+    const { pathname, search, hash, href, origin } = new URL(to, 'https://example.test')
+    Object.assign(location, { pathname, search, hash, href, origin })
   }
   setLocation(url)
   const writes = { ...saved }
@@ -27,6 +28,7 @@ function visit(url, saved = {}, {
   const captured = new Map()
   const historyWrites = []
   const storageWrites = []
+  const sessionWrites = []
   const attrs = new Map(Object.entries({ hreflang, 'data-twin': location.pathname.startsWith('/ko/') ? '/?lang=en' : '/ko/' }))
   const link = {
     getAttribute: name => attrs.get(name),
@@ -35,14 +37,20 @@ function visit(url, saved = {}, {
     closest: selector => selector === 'a' || selector === 'header a[data-pk="lang-link"]' ? link : null,
   }
   const brand = { href: '/', closest: selector => selector === 'a' ? brand : null }
-  const root = { dataset: { theme: 'dark' } }
+  let observer
+  const root = { dataset: new Proxy(screenTheme === null ? {} : { theme: screenTheme }, {
+    set(dataset, name, value) {
+      dataset[name] = value
+      if (name === 'theme') observer?.records.push({ attributeName: 'data-theme' })
+      return true
+    },
+  }) }
   const toggle = { pressed: 'true', setAttribute: (name, value) => {
     assert.equal(name, 'aria-pressed')
     toggle.pressed = value
   } }
   const printMedia = Object.assign(new EventTarget(), { matches: printing })
   const systemTheme = { matches: false }
-  let notify
   // SiteHeader always derives its href from data-twin and the current theme and hash.
   function rewriteLink(current) {
     const at = new URL(current, 'https://example.test')
@@ -54,8 +62,10 @@ function visit(url, saved = {}, {
   }
   rewriteLink(url)
   const deny = () => { if (blocked) throw new Error('storage denied') }
+  const denySession = () => { if (blockedSession) throw new Error('session storage denied') }
   vm.runInNewContext(source, {
     URL, URLSearchParams: query,
+    Date: { now: () => now },
     location,
     history: {
       state: { sample: 1 },
@@ -74,8 +84,22 @@ function visit(url, saved = {}, {
         writes[key] = value
       },
     },
+    sessionStorage: {
+      getItem(key) { denySession(); return session[key] ?? null },
+      setItem(key, value) {
+        denySession()
+        sessionWrites.push(['set', key, value])
+        session[key] = value
+      },
+      removeItem(key) {
+        denySession()
+        sessionWrites.push(['remove', key])
+        delete session[key]
+      },
+    },
     document: {
       documentElement: root,
+      referrer,
       addEventListener(name, listener, capture) {
         assert.equal(capture, true)
         captured.set(name, [...(captured.get(name) ?? []), listener])
@@ -89,14 +113,19 @@ function visit(url, saved = {}, {
     window: { addEventListener: (name, listener) => events.set(name, listener) },
     matchMedia: media => media === 'print' ? printMedia : systemTheme,
     MutationObserver: class {
+      records = []
       constructor(callback) { this.callback = callback }
       observe(target, options) {
         assert.equal(target, root)
         assert.equal(options.attributes, true)
         assert.deepEqual([...options.attributeFilter], ['data-theme'])
-        notify = this.callback
+        observer = this
       }
-      disconnect() { notify = undefined }
+      takeRecords() { return this.records.splice(0) }
+      disconnect() {
+        observer = undefined
+        this.takeRecords()
+      }
     },
   })
   function dispatch(name, event) {
@@ -104,7 +133,11 @@ function visit(url, saved = {}, {
     events.get(name)?.(event)
   }
   return { writes, storageWrites, redirects, navigations, reloads, historyWrites, setLocation, brand, link, rewriteLink,
-    root, toggle, systemTheme, flushMutations: () => notify?.(), fire: dispatch,
+    root, toggle, systemTheme, session, sessionWrites, fire: dispatch,
+    flushMutations() {
+      const records = observer?.takeRecords()
+      if (records?.length) observer.callback(records)
+    },
     capture: (name, target = brand) => dispatch(name, { target }),
     click(overrides, name = 'click') {
       const event = { target: link, button: 0, defaultPrevented: false,
@@ -323,6 +356,86 @@ test('queued storage events follow the live other language only on an unpinned U
   }
 })
 
+const redirectKey = 'pk-lang-redirect'
+const enReturn = '/?theme=dark#education'
+const koReturn = '/ko/?theme=dark#education'
+const marker = (to = koReturn, at = 20000) => JSON.stringify({ to, at })
+
+test('the startup redirect rechecks the language saved by another tab before arrival', () => {
+  const english = visit(enReturn, { 'ws-lang': 'ko' })
+  assert.deepEqual(english.redirects, [koReturn])
+  assert.deepEqual(english.sessionWrites, [['remove', redirectKey], ['set', redirectKey, marker()]])
+  english.writes['ws-lang'] = 'en'
+  const arrival = visit(koReturn, english.writes, {
+    session: english.session, referrer: 'https://example.test' + enReturn, now: 30000,
+  })
+  assert.deepEqual(arrival.redirects, [enReturn])
+  assert.deepEqual(arrival.sessionWrites, [['remove', redirectKey]])
+  assert.deepEqual(english.session, {})
+  assert.deepEqual(visit(enReturn, english.writes, { session: english.session }).redirects, [])
+})
+
+test('a storage event redirect also rechecks the saved language on arrival', () => {
+  const english = visit('/index.html' + enReturn.slice(1), { 'ws-lang': 'en' })
+  english.writes['ws-lang'] = 'ko'
+  english.fire('storage', { key: 'ws-lang', newValue: 'ko' })
+  assert.deepEqual(english.redirects, [koReturn])
+  assert.equal(english.session[redirectKey], marker())
+  english.writes['ws-lang'] = 'en'
+  const arrival = visit(koReturn, english.writes, {
+    session: english.session, referrer: 'https://example.test/index.html' + enReturn.slice(1),
+  })
+  assert.deepEqual(arrival.redirects, [enReturn])
+  assert.deepEqual(arrival.session, {})
+})
+
+test('a Korean arrival consumes its marker and follows later storage events', () => {
+  const english = visit(enReturn, { 'ws-lang': 'ko' })
+  const options = { session: english.session, referrer: 'https://example.test' + enReturn }
+  const arrival = visit(koReturn, english.writes, options)
+  assert.deepEqual(arrival.redirects, [])
+  assert.deepEqual(arrival.session, {})
+  arrival.writes['ws-lang'] = 'en'
+  assert.deepEqual(visit(koReturn, arrival.writes, options).redirects, [])
+  arrival.fire('storage', { key: 'ws-lang', newValue: 'en' })
+  assert.deepEqual(arrival.redirects, [enReturn])
+})
+
+test('only matching, recent markers with an English referrer affect an unpinned arrival', () => {
+  const saved = { 'ws-lang': 'en' }
+  const referrer = 'https://example.test' + enReturn
+  for (const [value, from, now] of [
+    [undefined, referrer, 20000], [marker(), '', 20000], [marker(), 'not a URL', 20000],
+    [marker(), 'https://outside.test/', 20000], [marker(), 'https://example.test/ko/', 20000],
+    [marker(), referrer, 30001], [marker(), referrer, 19999],
+    [marker('/ko/#different'), referrer, 20000], [marker(koReturn, '20000'), referrer, 20000],
+    ['{', referrer, 20000], ['null', referrer, 20000],
+  ]) {
+    const session = value === undefined ? {} : { [redirectKey]: value }
+    const korean = visit(koReturn, saved, { session, referrer: from, now })
+    assert.deepEqual(korean.redirects, [], JSON.stringify({ value, from, now }))
+    assert.deepEqual(session, {})
+  }
+
+  const explicit = visit('/?lang=ko', saved, { session: { [redirectKey]: marker() } })
+  assert.deepEqual(explicit.redirects, ['/ko/?lang=ko'])
+  assert.deepEqual(explicit.sessionWrites, [['remove', redirectKey]])
+  for (const [url, preference, redirects] of [
+    ['/ko/?lang=ko', saved, []], ['/ko/?lang=en', { 'ws-lang': 'ko' }, ['/?lang=en']],
+    ['/?lang=en', { 'ws-lang': 'ko' }, []], [enReturn, saved, []],
+  ]) {
+    const page = visit(url, preference, { session: { [redirectKey]: marker(url) }, referrer })
+    assert.deepEqual(page.redirects, redirects)
+    assert.deepEqual(page.session, {})
+  }
+
+  const blocked = { blockedSession: true, session: { [redirectKey]: marker() }, referrer }
+  const english = visit(enReturn, { 'ws-lang': 'ko' }, blocked)
+  assert.deepEqual(english.redirects, [koReturn])
+  assert.deepEqual(english.sessionWrites, [])
+  assert.deepEqual(visit(koReturn, saved, blocked).redirects, [])
+})
+
 test('theme migration only copies a valid old theme to an unset key', () => {
   for (const old of ['light', 'dark']) {
     assert.equal(visit('/?theme=light', { 'ws-theme': old }).writes['paper-kit-theme'], old)
@@ -350,8 +463,8 @@ test('blocked storage and unavailable query parsing leave language navigation us
   assert.deepEqual(fallback.redirects, ['/ko/?lang=invalid'])
 })
 
-test('print forces light across repeated events and theme writes, then restores the current query theme without saving', () => {
-  const page = visit('/?theme=dark', { 'paper-kit-theme': 'light' })
+test('print forces light across repeated events and restores theme writes from another script', () => {
+  const page = visit('/', { 'paper-kit-theme': 'light' }, { screenTheme: 'light' })
   for (let attempt = 0; attempt < 2; attempt++) {
     page.fire('beforeprint')
     page.printMedia(true)
@@ -376,34 +489,63 @@ test('print forces light across repeated events and theme writes, then restores 
   assert.deepEqual(page.storageWrites, [])
 })
 
-test('print restores the live saved or system theme, including with missing controls or blocked storage', () => {
-  const saved = visit('/?theme=dark', { 'paper-kit-theme': 'dark' }, { printing: true })
-  assert.equal(saved.root.dataset.theme, 'light')
-  saved.setLocation('/?theme=invalid')
-  saved.writes['paper-kit-theme'] = 'light'
-  saved.systemTheme.matches = true
-  saved.printMedia(false)
-  assert.equal(saved.root.dataset.theme, 'light')
-  assert.equal(saved.toggle.pressed, 'false')
-  assert.deepEqual(saved.storageWrites, [])
+test('print exit restores this tab’s theme after another tab saves a different theme', () => {
+  const page = visit('/', { 'paper-kit-theme': 'dark' })
+  page.printMedia(true)
+  page.flushMutations()
+  assert.equal(page.root.dataset.theme, 'light')
+  page.writes['paper-kit-theme'] = 'light'
+  page.fire('storage', { key: 'paper-kit-theme', newValue: 'light' })
+  page.printMedia(false)
+  assert.equal(page.root.dataset.theme, 'dark')
+  assert.equal(page.toggle.pressed, 'true')
+  assert.deepEqual(page.storageWrites, [])
+})
 
-  for (const matches of [true, false]) {
-    const page = visit('/ko/?theme=', { 'paper-kit-theme': 'invalid' })
-    page.printMedia(true)
+test('print exit captures a queued theme write even when print start events overlap', () => {
+  const page = visit('/', {}, { screenTheme: 'light' })
+  page.fire('beforeprint')
+  page.root.dataset.theme = 'dark'
+  page.printMedia(true)
+  page.fire('afterprint')
+  page.printMedia(false)
+  page.flushMutations()
+  assert.equal(page.root.dataset.theme, 'dark')
+  assert.equal(page.toggle.pressed, 'true')
+  assert.deepEqual(page.storageWrites, [])
+})
+
+test('a page loaded while printing captures its theme when the template sets it', () => {
+  const page = visit('/', {}, { printing: true, screenTheme: null })
+  assert.equal(page.root.dataset.theme, 'light')
+  page.root.dataset.theme = 'dark'
+  page.flushMutations()
+  assert.equal(page.root.dataset.theme, 'light')
+  page.printMedia(false)
+  assert.equal(page.root.dataset.theme, 'dark')
+  assert.equal(page.toggle.pressed, 'true')
+  assert.deepEqual(page.storageWrites, [])
+})
+
+test('print exit falls back to the query, saved or system theme when the screen theme is unset', () => {
+  for (const [url, saved, matches, theme] of [
+    ['/?theme=dark', 'light', false, 'dark'], ['/ko/?theme=', 'dark', false, 'dark'],
+    ['/ko/', 'invalid', true, 'dark'], ['/ko/', 'invalid', false, 'light'],
+  ]) {
+    const page = visit(url, { 'paper-kit-theme': saved }, { printing: true, screenTheme: null })
     assert.equal(page.root.dataset.theme, 'light')
     page.systemTheme.matches = matches
     page.printMedia(false)
-    assert.equal(page.root.dataset.theme, matches ? 'dark' : 'light')
-    assert.equal(page.toggle.pressed, String(matches))
+    assert.equal(page.root.dataset.theme, theme)
+    assert.equal(page.toggle.pressed, String(theme === 'dark'))
     assert.deepEqual(page.storageWrites, [])
   }
-
   const blocked = visit('/', {}, { blocked: true, missingToggle: true })
   blocked.fire('afterprint')
   assert.equal(blocked.root.dataset.theme, 'dark')
   blocked.fire('beforeprint')
   blocked.fire('afterprint')
-  assert.equal(blocked.root.dataset.theme, 'light')
+  assert.equal(blocked.root.dataset.theme, 'dark')
   assert.deepEqual(blocked.storageWrites, [])
 })
 
