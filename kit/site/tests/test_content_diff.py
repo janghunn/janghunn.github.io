@@ -14,6 +14,10 @@ sys.modules[SPEC.name] = content_diff
 SPEC.loader.exec_module(content_diff)
 
 
+CVF = 'https://openaccess.thecvf.com/content/ACCV2026/html/Kim_PaveSplat_Resolution-Robust_Feed-Forward_Gaussian_Splatting_with_Residually_Corrected_Surface-Aligned_Covariances_ACCV_2026_paper.html'
+ARXIV = 'https://arxiv.org/abs/2611.26045'
+
+
 class ContentDiffTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -36,10 +40,37 @@ class ContentDiffTests(unittest.TestCase):
         self.assertEqual(self.compare(), [])
 
     def test_removed_fact_fails(self):
-        modified = self.replace(self.en, 'Asian Conference on Computer Vision (ACCV), 2026 · Accepted',
-                                'Asian Conference on Computer Vision (ACCV), 2026')
-        self.assertTrue(any('publications[1] missing:' in message and 'Accepted' in message
-                            for message in self.compare(en=modified)))
+        venue = 'Asian Conference on Computer Vision (ACCV), 2026, pp. 802–817'
+        modified = self.replace(self.en, venue, '')
+        self.assertIn('en publications[1] missing: Asian Conference on Computer Vision (ACCV), 2026',
+                      self.compare(en=modified))
+
+    def test_pavesplat_links_in_order(self):
+        for lang, html, paper, project, code, weights in (
+            ('en', self.en, 'Paper', 'Project', 'Code', 'Model weights'),
+            ('ko', self.ko, '논문', '프로젝트', '코드', '모델 가중치'),
+        ):
+            with self.subTest(lang=lang):
+                records, _, _ = content_diff.Page(html, lang).records()
+                self.assertEqual(records['publications'][1].links, [
+                    (CVF, paper),
+                    (ARXIV, 'arXiv'),
+                    ('https://janghunn.github.io/pavesplat/', project),
+                    ('https://github.com/janghunn/pavesplat', code),
+                    ('https://huggingface.co/janghunn/pavesplat', weights),
+                ])
+
+    def test_wrong_pavesplat_links_and_venue_fail(self):
+        for lang, html, pages, accepted in (
+            ('en', self.en, ', pp. 802–817', ' · Accepted'),
+            ('ko', self.ko, ', 802–817쪽', ' · 게재 승인'),
+        ):
+            for original, wrong in ((CVF, CVF + 'x'), (ARXIV, ARXIV + '0'),
+                                    (pages, pages.replace('817', '818')), (pages, accepted)):
+                with self.subTest(lang=lang, wrong=wrong):
+                    modified = self.replace(html, original, wrong)
+                    problems = self.compare(**{lang: modified})
+                    self.assertTrue(any('publications[1]' in message for message in problems), problems)
 
     def test_unchanged_location_in_other_records_cannot_cover_a_removed_fact(self):
         start = self.en.index('id="experience"')
@@ -49,18 +80,19 @@ class ContentDiffTests(unittest.TestCase):
         self.assertIn('en experience[1] missing: ' + location, self.compare(en=modified))
 
     def test_swapped_paper_links_fail_in_both_publication_records(self):
-        first = 'https://arxiv.org/abs/2611.26045'
+        first = CVF
         second = 'https://doi.org/10.1145/3592108'
         modified = self.replace(self.en, first, 'TEMPORARY')
         modified = self.replace(modified, second, first)
         modified = self.replace(modified, 'TEMPORARY', second)
         problems = self.compare(en=modified)
-        self.assertIn(f'en publications[1] link-missing: {first} [Paper]', problems)
+        self.assertIn(f'en publications[2] link-added: {first} [Paper]', problems)
+        self.assertIn(f'en publications[1] link-added: {second} [Paper]', problems)
         self.assertIn(f'en publications[2] link-missing: {second} [Paper]', problems)
 
     def test_link_order_within_one_publication_matters(self):
-        first = 'https://arxiv.org/abs/2611.26045'
-        second = 'https://janghunn.github.io/pavesplat/'
+        first = 'https://janghunn.github.io/pavesplat/'
+        second = 'https://github.com/janghunn/pavesplat'
         start = self.en.index('<a href="' + first)
         middle = self.en.index('<a href="' + second)
         end = self.en.index('</a>', middle) + len('</a>')
@@ -108,7 +140,8 @@ class ContentDiffTests(unittest.TestCase):
         self.assertTrue(en['#publications']['excludeEntries'])
         first = en['#publications > ul > li:nth-of-type(1)']
         self.assertEqual(first['segments']['Paper'], 1)
-        self.assertIn(['https://arxiv.org/abs/2611.26045', 'Paper'], first['links'])
+        self.assertIn([CVF, 'Paper'], first['links'])
+        self.assertIn([ARXIV, 'arXiv'], first['links'])
 
     def test_segments_export_exclusively_creates_output(self):
         with tempfile.TemporaryDirectory() as directory:

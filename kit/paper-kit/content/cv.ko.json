@@ -71,10 +71,14 @@
           "name": "Hyon-Gon Choo"
         }
       ],
-      "venue": "아시아 컴퓨터 비전 학회 (ACCV), 2026 · 게재 승인",
+      "venue": "아시아 컴퓨터 비전 학회 (ACCV), 2026, 802–817쪽",
       "links": [
         {
           "label": "논문",
+          "href": "https://openaccess.thecvf.com/content/ACCV2026/html/Kim_PaveSplat_Resolution-Robust_Feed-Forward_Gaussian_Splatting_with_Residually_Corrected_Surface-Aligned_Covariances_ACCV_2026_paper.html"
+        },
+        {
+          "label": "arXiv",
           "href": "https://arxiv.org/abs/2611.26045"
         },
         {
