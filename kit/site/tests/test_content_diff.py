@@ -83,7 +83,7 @@ class ContentDiffTests(unittest.TestCase):
         for lang, html, title, role, programme, place in (
             ('en', self.en, 'Pearl Abyss', 'Game Engine Graphics Team · Research Intern',
              '2023 Tech Internship', 'Gwacheon, South Korea'),
-            ('ko', self.ko, '펄어비스 (Pearl Abyss)', '게임 엔진 그래픽스 팀 · 연구 인턴',
+            ('ko', self.ko, '펄어비스 (Pearl Abyss)', '게임엔진 그래픽스팀 · 테크 인턴',
              '2023 테크 인턴십', '과천'),
         ):
             date = '2023.10 – 2023.12'
