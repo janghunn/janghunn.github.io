@@ -250,5 +250,61 @@
     "href": "https://arxiv.org/abs/2611.26045",
     "reason": "The ACCV 2026 proceedings include PaveSplat on pages 802-817. The user approved this change on 20261221 (T481).",
     "at": "publications[1]"
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "2023.10 – 2023.12 · Game Engine Graphics Team · Research Intern",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "Gwacheon, South Korea",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "2023 Tech Internship",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "Pearl Abyss",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "2023.10 – 2023.12 · 게임 엔진 그래픽스 팀 · 연구 인턴",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "펄어비스 (Pearl Abyss)",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "2023 테크 인턴십",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "과천",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
   }
 ]

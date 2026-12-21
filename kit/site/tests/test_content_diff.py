@@ -79,6 +79,50 @@ class ContentDiffTests(unittest.TestCase):
         self.assertGreaterEqual(modified.count(location), 2)
         self.assertIn('en experience[1] missing: ' + location, self.compare(en=modified))
 
+    def test_pearl_abyss_experience(self):
+        for lang, html, title, role, programme, place in (
+            ('en', self.en, 'Pearl Abyss', 'Game Engine Graphics Team · Research Intern',
+             '2023 Tech Internship', 'Gwacheon, South Korea'),
+            ('ko', self.ko, '펄어비스 (Pearl Abyss)', '게임 엔진 그래픽스 팀 · 연구 인턴',
+             '2023 테크 인턴십', '과천'),
+        ):
+            date = '2023.10 – 2023.12'
+            with self.subTest(lang=lang):
+                records, _, _ = content_diff.Page(html, lang).records()
+                entries = records['experience'][1:]
+                self.assertEqual(len(entries), 3)
+                self.assertEqual(entries[2].text, [title, f'{date} · {role}', programme, place])
+            for fact in (date, title, role, programme, place):
+                with self.subTest(lang=lang, fact=fact):
+                    modified = self.replace(html, fact, 'wrong')
+                    problems = self.compare(**{lang: modified})
+                    self.assertTrue(any('experience[3]' in message for message in problems), problems)
+
+    def test_removed_and_extra_experience_entries_fail(self):
+        for lang, html in (('en', self.en), ('ko', self.ko)):
+            start = html.index('id="experience"')
+            kisti = html.rindex('<li', start, html.index('KISTI', start))
+            pearl = html.index('<li', kisti + 1)
+            end = html.index('</li>', pearl) + len('</li>')
+            with self.subTest(lang=lang, removed='Pearl Abyss'):
+                problems = self.compare(**{lang: html[:pearl] + html[end:]})
+                self.assertTrue(any('experience[3]' in message for message in problems), problems)
+            with self.subTest(lang=lang, removed='KISTI'):
+                problems = self.compare(**{lang: html[:kisti] + html[pearl:]})
+                self.assertTrue(any('experience[2] missing:' in message for message in problems), problems)
+            with self.subTest(lang=lang, removed='both'):
+                problems = self.compare(**{lang: html[:kisti] + html[end:]})
+                self.assertIn(f'{lang} experience: record count 3 → 2', problems)
+            for extra, problem in (
+                ('<li>Other</li>', 'experience[4] added: Other'),
+                (html[pearl:end], 'experience[4] added:'),
+                ('<li></li>', 'experience: record count 3 → 5'),
+                ('<li><a href="/extra">Other</a></li>', 'experience[4] link-added: /extra [Other]'),
+            ):
+                with self.subTest(lang=lang, extra=extra):
+                    problems = self.compare(**{lang: html[:end] + extra + html[end:]})
+                    self.assertTrue(any(problem in message for message in problems), problems)
+
     def test_swapped_paper_links_fail_in_both_publication_records(self):
         first = CVF
         second = 'https://doi.org/10.1145/3592108'
