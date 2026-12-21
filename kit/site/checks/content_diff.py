@@ -235,10 +235,15 @@ def compare(published, generated, lang):
     differences = []
     for section in dict.fromkeys((*old, *new)):
         old_records, new_records = old.get(section, []), new.get(section, [])
-        if len(old_records) != len(new_records):
+        extra = new_records[len(old_records):]
+        fixed = section in {'header', 'footer', 'skip'}
+        if (len(new_records) < len(old_records) or (fixed and extra)
+                or any(not record.text and not record.links for record in extra)):
             problems.append(f'{lang} {section}: record count {len(old_records)} → {len(new_records)}')
         if section in old_headings and old_headings[section] != new_headings.get(section):
             problems.append(f'{lang} #{section}: expected heading {old_headings[section]!r}, got {new_headings.get(section)!r}')
+        if extra and not fixed:
+            old_records = old_records + [Record([], []) for _ in extra]
         for index, (before, after) in enumerate(zip(old_records, new_records)):
             at = f'{section}[{index}]'
             differences.extend((lang, 'missing', text, at, '')

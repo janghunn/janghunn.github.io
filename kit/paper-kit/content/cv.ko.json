@@ -71,10 +71,14 @@
           "name": "Hyon-Gon Choo"
         }
       ],
-      "venue": "아시아 컴퓨터 비전 학회 (ACCV), 2026 · 게재 승인",
+      "venue": "아시아 컴퓨터 비전 학회 (ACCV), 2026, 802–817쪽",
       "links": [
         {
           "label": "논문",
+          "href": "https://openaccess.thecvf.com/content/ACCV2026/html/Kim_PaveSplat_Resolution-Robust_Feed-Forward_Gaussian_Splatting_with_Residually_Corrected_Surface-Aligned_Covariances_ACCV_2026_paper.html"
+        },
+        {
+          "label": "arXiv",
           "href": "https://arxiv.org/abs/2611.26045"
         },
         {
@@ -154,6 +158,15 @@
       "details": [
         "Unity 기반 XR 다기종 디바이스 지원 (OpenXR, Meta, XREAL, Apple Vision, Vive 등)",
         "대전"
+      ]
+    },
+    {
+      "date": "2023.10 – 2023.12",
+      "title": "펄어비스 (Pearl Abyss)",
+      "detail": "게임엔진 그래픽스팀 · 테크 인턴",
+      "details": [
+        "2023 테크 인턴십",
+        "과천"
       ]
     }
   ],

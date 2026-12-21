@@ -166,5 +166,145 @@
     "text": "TOG 2023 · SIGGRAPH 2023",
     "reason": "PVHV was also presented at SIGGRAPH 2023 (TOG 42(4) is the SIGGRAPH 2023 papers issue); user request T413, 20261204",
     "at": "publications[2]"
+  },
+  {
+    "lang": "en",
+    "kind": "missing",
+    "text": "Accepted",
+    "reason": "The ACCV 2026 proceedings include PaveSplat on pages 802-817. The user approved this change on 20261221 (T481).",
+    "at": "publications[1]"
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "Asian Conference on Computer Vision (ACCV), 2026, pp. 802–817",
+    "reason": "The ACCV 2026 proceedings include PaveSplat on pages 802-817. The user approved this change on 20261221 (T481).",
+    "at": "publications[1]"
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "arXiv",
+    "reason": "The ACCV 2026 proceedings include PaveSplat on pages 802-817. The user approved this change on 20261221 (T481).",
+    "at": "publications[1]"
+  },
+  {
+    "lang": "en",
+    "kind": "link-missing",
+    "href": "https://arxiv.org/abs/2611.26045",
+    "reason": "The ACCV 2026 proceedings include PaveSplat on pages 802-817. The user approved this change on 20261221 (T481).",
+    "at": "publications[1]"
+  },
+  {
+    "lang": "en",
+    "kind": "link-added",
+    "href": "https://openaccess.thecvf.com/content/ACCV2026/html/Kim_PaveSplat_Resolution-Robust_Feed-Forward_Gaussian_Splatting_with_Residually_Corrected_Surface-Aligned_Covariances_ACCV_2026_paper.html",
+    "reason": "The ACCV 2026 proceedings include PaveSplat on pages 802-817. The user approved this change on 20261221 (T481).",
+    "at": "publications[1]"
+  },
+  {
+    "lang": "en",
+    "kind": "link-added",
+    "href": "https://arxiv.org/abs/2611.26045",
+    "reason": "The ACCV 2026 proceedings include PaveSplat on pages 802-817. The user approved this change on 20261221 (T481).",
+    "at": "publications[1]"
+  },
+  {
+    "lang": "ko",
+    "kind": "missing",
+    "text": "게재 승인",
+    "reason": "The ACCV 2026 proceedings include PaveSplat on pages 802-817. The user approved this change on 20261221 (T481).",
+    "at": "publications[1]"
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "아시아 컴퓨터 비전 학회 (ACCV), 2026, 802–817쪽",
+    "reason": "The ACCV 2026 proceedings include PaveSplat on pages 802-817. The user approved this change on 20261221 (T481).",
+    "at": "publications[1]"
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "arXiv",
+    "reason": "The ACCV 2026 proceedings include PaveSplat on pages 802-817. The user approved this change on 20261221 (T481).",
+    "at": "publications[1]"
+  },
+  {
+    "lang": "ko",
+    "kind": "link-missing",
+    "href": "https://arxiv.org/abs/2611.26045",
+    "reason": "The ACCV 2026 proceedings include PaveSplat on pages 802-817. The user approved this change on 20261221 (T481).",
+    "at": "publications[1]"
+  },
+  {
+    "lang": "ko",
+    "kind": "link-added",
+    "href": "https://openaccess.thecvf.com/content/ACCV2026/html/Kim_PaveSplat_Resolution-Robust_Feed-Forward_Gaussian_Splatting_with_Residually_Corrected_Surface-Aligned_Covariances_ACCV_2026_paper.html",
+    "reason": "The ACCV 2026 proceedings include PaveSplat on pages 802-817. The user approved this change on 20261221 (T481).",
+    "at": "publications[1]"
+  },
+  {
+    "lang": "ko",
+    "kind": "link-added",
+    "href": "https://arxiv.org/abs/2611.26045",
+    "reason": "The ACCV 2026 proceedings include PaveSplat on pages 802-817. The user approved this change on 20261221 (T481).",
+    "at": "publications[1]"
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "2023.10 – 2023.12 · Game Engine Graphics Team · Research Intern",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "Gwacheon, South Korea",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "2023 Tech Internship",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "en",
+    "kind": "added",
+    "text": "Pearl Abyss",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "2023.10 – 2023.12 · 게임엔진 그래픽스팀 · 테크 인턴",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "펄어비스 (Pearl Abyss)",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "2023 테크 인턴십",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
+  },
+  {
+    "lang": "ko",
+    "kind": "added",
+    "text": "과천",
+    "reason": "The user requested the Pearl Abyss internship entry on 20261221 (T481).",
+    "at": "experience[3]"
   }
 ]

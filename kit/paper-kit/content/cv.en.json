@@ -71,10 +71,14 @@
           "name": "Hyon-Gon Choo"
         }
       ],
-      "venue": "Asian Conference on Computer Vision (ACCV), 2026 · Accepted",
+      "venue": "Asian Conference on Computer Vision (ACCV), 2026, pp. 802–817",
       "links": [
         {
           "label": "Paper",
+          "href": "https://openaccess.thecvf.com/content/ACCV2026/html/Kim_PaveSplat_Resolution-Robust_Feed-Forward_Gaussian_Splatting_with_Residually_Corrected_Surface-Aligned_Covariances_ACCV_2026_paper.html"
+        },
+        {
+          "label": "arXiv",
           "href": "https://arxiv.org/abs/2611.26045"
         },
         {
@@ -154,6 +158,15 @@
       "details": [
         "Multi-device XR support in Unity (OpenXR, Meta, XREAL, Apple Vision, Vive and others)",
         "Daejeon, South Korea"
+      ]
+    },
+    {
+      "date": "2023.10 – 2023.12",
+      "title": "Pearl Abyss",
+      "detail": "Game Engine Graphics Team · Research Intern",
+      "details": [
+        "2023 Tech Internship",
+        "Gwacheon, South Korea"
       ]
     }
   ],
